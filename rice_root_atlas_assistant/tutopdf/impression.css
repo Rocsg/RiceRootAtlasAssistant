@@ -1,0 +1,42 @@
+@page {
+  size: A4;
+  margin: 18mm 19mm 18mm;
+  @top-left {
+    content: "RICE ROOT ATLAS ASSISTANT";
+    font: 8pt "DejaVu Sans";
+    letter-spacing: 0.1em;
+    color: #355d50;
+  }
+  @bottom-right {
+    content: counter(page) " / " counter(pages);
+    font: 9pt "DejaVu Sans";
+    color: #355d50;
+  }
+}
+
+html { color: #21332d; font: 10.5pt/1.49 "DejaVu Sans", sans-serif; }
+h1, h2 { color: #174536; line-height: 1.17; }
+h1 { font-size: 30pt; max-width: 130mm; margin: 4mm 0 2mm; }
+h1 + p { color: #355d50; margin-bottom: 8mm; }
+h2 { font-size: 17pt; margin: 8mm 0 3mm; }
+h2.nouvelle-page, h3.nouvelle-page { break-before: page; margin-top: 1mm; }
+h3 { font-size: 13pt; color: #174536; margin: 4mm 0 2mm; }
+p, ol { margin: 0 0 3.2mm; }
+li { margin-bottom: 1.4mm; }
+a { color: #155b60; text-decoration: underline; }
+pre { background: #edf4ef; margin: 0 0 3.2mm; padding: 2mm 3mm; }
+code { font: 9pt "DejaVu Sans Mono", monospace; }
+blockquote {
+  background: #edf4ef;
+  border-left: 1mm solid #5b8674;
+  padding: 2.5mm 3.5mm;
+  margin: 4mm 0;
+  break-inside: avoid;
+}
+blockquote p { margin: 0; }
+.capture { margin: 4mm 0 1.4mm; text-align: center; break-after: avoid; }
+.capture img { display: block; margin: auto; max-width: 100%; }
+.large img { width: 100%; max-height: 71mm; object-fit: contain; }
+.compact img { max-height: 56mm; }
+.detail img { max-height: 64mm; object-fit: contain; }
+.legende { font-size: 9pt; color: #355d50; margin-bottom: 3mm; }

@@ -1,0 +1,10 @@
+name: rice-root-atlas-assistant
+display_name: RiceRootAtlasAssistant
+contributions:
+  commands:
+    - id: rice-root-atlas-assistant.assistant
+      title: Annoter les racines
+      python_name: rice_root_atlas_assistant.workspace:Workspace
+  widgets:
+    - command: rice-root-atlas-assistant.assistant
+      display_name: Assistant talles et racines

@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rice-root-atlas-assistant"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = ["napari>=0.5", "qtpy", "numpy", "scipy>=1.10", "shapely>=2.1", "tifffile", "dask[array]", "tensorboardX>=2.6"]
+
+[project.optional-dependencies]
+desktop = ["napari==0.7.0", "PyQt6==6.11.0"]
+# Install a CPU or compatible CUDA build from the official PyTorch wheel index.
+neural = ["torch>=2.6"]
+stake-neural = ["torch>=2.6", "transformers==4.51.3", "safetensors>=0.5"]
+
+[project.entry-points."napari.manifest"]
+rice-root-atlas-assistant = "rice_root_atlas_assistant:napari.yaml"
+
+[tool.setuptools.package-data]
+rice_root_atlas_assistant = ["napari.yaml", "stake_references.npz"]
