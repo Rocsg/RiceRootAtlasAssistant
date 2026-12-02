@@ -4,7 +4,7 @@
 et [source modifiable](rice_root_atlas_assistant/tutopdf/tutoriel.md).
 
 **Phenodrone — installation pour `xrice`** : dans un terminal du bureau `xrice`,
-avec un accès en lecture au dépôt privé :
+depuis le dépôt public :
 
 ```bash
 mkdir -p "$HOME/.local/opt" &&
@@ -16,6 +16,16 @@ Le script installe Napari et PyQt6 dans `.venv` à côté du code, sans `sudo`,
 puis crée l’entrée de menu pour ce compte uniquement. Il n’installe ni PyTorch
 ni les poids neuronaux. Depuis **Super → Rice Root Atlas Assistant**, ouvrir
 **3D driving license** pour vérifier la vue 3D, puis ajouter l’application aux favoris.
+
+**Dock invisible dans Remmina ?** Ouvrir un terminal **dans le bureau distant**
+et exécuter la commande suivante. Elle actualise l’icône, conserve les autres
+favoris et rend le dock GNOME permanent pour `xrice` (ce réglage s’applique
+aussi à son bureau local). Elle ne réinstalle pas Python.
+
+```bash
+cd ~/.local/opt/RiceRootAtlasAssistant && git pull --ff-only && bash tools/install-phenodrone.sh --dock
+```
+
 **Du laptop à Phenodrone.** Après avoir testé les changements sur le laptop,
 les committer et les pousser sur `main`. Sur Phenodrone, fermer l’application
 puis, dans le clone `xrice`, lancer `git pull --ff-only`. L’installation
