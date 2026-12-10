@@ -17,5 +17,8 @@ stake-neural = ["torch>=2.6", "transformers==4.51.3", "safetensors>=0.5"]
 [project.entry-points."napari.manifest"]
 rice-root-atlas-assistant = "rice_root_atlas_assistant:napari.yaml"
 
+[tool.setuptools.packages.find]
+include = ["rice_root_atlas_assistant*"]
+
 [tool.setuptools.package-data]
 rice_root_atlas_assistant = ["napari.yaml", "stake_references.npz"]
