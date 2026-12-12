@@ -50,7 +50,7 @@ class JunctionViewsTests(unittest.TestCase):
         y, x = [int((v+.5)*image.width()/31) for v in (7, 17)]
         self.assertEqual(image.pixelColor(x, y).getRgb()[:3], (93, 229, 255))
         event = QWheelEvent(QPointF(10, 10), QPointF(10, 10), QPoint(), QPoint(0, 120),
-                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+                            Qt.NoButton, Qt.ControlModifier, Qt.NoScrollPhase, False)
         QApplication.sendEvent(yz.image, event)
         self.assertEqual([p.slider.value() for p in (xy, xz, yz)], [7, 19, 18])
         self.assertTrue(all(p.cursor == (7, 19, 18) for p in view.planes))
@@ -84,12 +84,10 @@ class JunctionViewsTests(unittest.TestCase):
                 self.assertEqual([p.slider.value() for p in (xy, xz, yz)], [z, 44, x])
                 self.assertEqual(view.point, (z, 44, x) if editable else initial)
                 self.assertEqual(changed, [(z, 44, x)] if editable else [])
-                if editable:
-                    next(b for b in view.findChildren(QPushButton)
-                         if b.text() == "Restore model proposal").click()
-                    self.assertEqual(changed[-1], initial)
+                self.assertNotIn("Restore model proposal",
+                                 [b.text() for b in view.findChildren(QPushButton)])
 
-    def test_ctrl_wheel_zooms_one_plane_and_preserves_native_picking(self):
+    def test_wheel_zooms_one_plane_and_preserves_native_picking(self):
         initial = (180, 51, 60)
         view = JunctionViews(np.zeros((400, 100, 120), np.uint8), initial,
                              (0, 255), [], None)
@@ -98,7 +96,7 @@ class JunctionViewsTests(unittest.TestCase):
         view.point_changed.connect(changed.append)
         xy, xz, yz = view.planes
 
-        def wheel(delta, modifier=Qt.ControlModifier, pixels=0):
+        def wheel(delta, modifier=Qt.NoModifier, pixels=0):
             event = QWheelEvent(QPointF(115, 115), QPointF(115, 115),
                                 QPoint(0, pixels), QPoint(0, delta),
                                 Qt.NoButton, modifier, Qt.NoScrollPhase, False)
@@ -117,7 +115,7 @@ class JunctionViewsTests(unittest.TestCase):
 
         wheel(360)
         self.assertEqual(xz.plane_shape, (113, 42))
-        wheel(120, Qt.NoModifier)
+        wheel(120, Qt.ControlModifier)
         self.assertEqual(view.cursor, (180, 52, 60))
         self.assertEqual(view.point, initial)
         self.assertEqual(xz.plane_shape, (113, 42))
@@ -176,4 +174,7 @@ class JunctionViewsTests(unittest.TestCase):
         xz.score_image.zoomed.emit(1)
         self.assertEqual(xz.plane_shape, (227, 227))
         QTest.mouseClick(xz.score_image, Qt.LeftButton, pos=QPoint(50, 50))
+        self.assertEqual(view.point, point)
+        view.pick((160, 164, 170))
+        next(b for b in view.findChildren(QPushButton) if b.text() == "Restore model proposal").click()
         self.assertEqual(view.point, point)

@@ -1,21 +1,23 @@
 import os
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import napari
 import numpy as np
 import tifffile
 from napari.components import ViewerModel
-from qtpy.QtCore import QPoint, QPointF, Qt
+from qtpy.QtCore import QEvent, QPoint, QPointF, Qt
 from qtpy.QtGui import QWheelEvent
 from qtpy.QtTest import QTest
-from qtpy.QtWidgets import QApplication
+from qtpy.QtWidgets import QApplication, QWidget
 
 from rice_root_atlas_assistant.core import sample_frames, straight_frames
+from rice_root_atlas_assistant.anatomy_panel import AnatomyPanel
 from rice_root_atlas_assistant.anatomy import (LocalContours, RootContours, anchored_contours, calibration_midpoint,
-                                             observed_contours, propose_radii, reference_level, section_overlay,
+                                             inner_rim, observed_contours, propose_radii, reference_level, section_overlay,
                                              xylem_preview)
 from rice_root_atlas_assistant.project import read_project, write_project
 from rice_root_atlas_assistant.views import Companion
@@ -24,6 +26,117 @@ from rice_root_atlas_assistant.unrolled import Unrolled, refine_interval
 
 
 class UnrolledTests(unittest.TestCase):
+    def test_anatomy_laptop_navigation(self):
+        app = QApplication.instance() or QApplication([])
+        owner = QWidget()
+        owner.roots = [dict(talle=1, type="R")]
+        owner.junction_slot = None
+        owner.companion = None
+        with patch.object(Unrolled, "refresh"), patch.object(Unrolled, "show_section_frame"), \
+                patch("rice_root_atlas_assistant.unrolled.AnatomyPanel", new=lambda _: QWidget()):
+            e = Unrolled(owner, owner.roots[0])
+            self.addCleanup(e.close)
+            e.show()
+            app.processEvents()
+            starting_zoom = e.scene.camera.zoom
+            e.zoom_out.click()
+            self.assertAlmostEqual(e.scene.camera.zoom, starting_zoom * .8)
+            e.zoom_in.click()
+            self.assertAlmostEqual(e.scene.camera.zoom, starting_zoom)
+            e.show_strips.setChecked(True)
+            app.processEvents()
+            initial_height = e.canvas.canvas.native.height()
+            e.show_strips.setChecked(False)
+            app.processEvents()
+            self.assertGreater(e.canvas.canvas.native.height(), initial_height)
+
+    def test_xylem_checkbox_protocol_defaults(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            editor = Mock(half=36)
+            editor.owner.image.contrast_limits = (0, 255)
+            editor.owner.anatomy_threshold = 60
+            editor.owner.anatomy_references = dict(background=20, water=100)
+            for protocol, marked in [("ATLAS", True), (" tiller ", True), ("MAZE", False),
+                                     ("TILLER-MAZE", True), ("maze + Tiller", True), ("TILLER V2", True),
+                                     ("HOLLOW STATIC", False), ("not TILLER", False), ("", False)]:
+                plant = dict(id="P1", project="P1/Archi", associated={"Junction_HR": "P1/HR"},
+                             metadata={"protocol": protocol})
+                (folder/"population.json").write_text(json.dumps(dict(type="population", version=2,
+                    image_folder="Images", plants=[plant])))
+                for project in ("P1/Archi", "P1/HR"):
+                    editor.owner.project = folder/project
+                    p = AnatomyPanel(editor)
+                    self.assertEqual((p.iodinated.isChecked(), p.cavitated.isChecked()), (marked, marked))
+                    p.close()
+
+    def test_inner_rim_requires_a_distributed_bright_ring(self):
+        y, x = np.indices((81, 81))
+        r = np.hypot(y-41, x-38)
+        valid = np.ones(r.shape, bool)
+        geometry = [40, 40, 9, 41, 38, 30]
+        solid = (r < 30)*100.
+        annulus = solid.copy()
+        annulus[(r < 22) & (r > 9)] = 20
+        fraction, source = inner_rim(annulus, valid, geometry)
+        self.assertEqual(source, "detected")
+        self.assertAlmostEqual(fraction*30, 22, delta=.8)
+        for plane, mask in ((solid, valid), (annulus, x < 38),
+                            (np.where(x < 38, solid, annulus), valid)):
+            self.assertEqual(inner_rim(plane, mask, geometry), (.87, "estimated"))
+
+    @unittest.skipUnless(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"), "Requires OpenGL")
+    def test_inner_rim_review_round_trip(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder/"tube.tif"
+            y, x = np.indices((80, 80))-40
+            r = np.hypot(y, x)
+            plane = np.select([r < 7, r < 16, r < 20], [160, 20, 100], default=0)
+            volume = np.repeat(plane[..., None], 24, axis=2).astype(np.uint8)
+            tifffile.imwrite(source, volume)
+            path = [[40, 40, i] for i in range(4, 20)]
+            root = dict(talle=1, type="R1", seed=path[0], path=path, anchor_indices=[])
+            write_project(folder, dict(version=1, source=str(source), shape=list(volume.shape),
+                                       talles=[path[0]], racines=[root], brouillon=None, anatomy_threshold=50))
+            a = Assistant(ViewerModel())
+            with patch.object(Companion, "request_overview"):
+                a.resume(folder)
+            self.addCleanup(a.close)
+            self.addCleanup(a.companion.close)
+            a.open_unrolled(a.roots[0])
+            self.addCleanup(a.unrolled.close)
+            app.processEvents()
+            p = a.unrolled.anatomy
+            self.assertEqual(p.measurement["inner_rim"]["source"], "detected")
+            self.assertEqual(p.contours.shape, (3, 361, 2))
+            self.assertTrue(all(ring.visible for ring in a.companion.anatomy_rings))
+            i = p.index
+            p.inner_percent.setValue(82)
+            p.save.click()
+            saved = read_project(folder)["racines"][0]["anatomy"][str(i)]
+            self.assertEqual(saved["inner_rim"], dict(percent=82., source="manual"))
+            a.unrolled.slider.setValue(i+1 if i == 0 else i-1)
+            a.unrolled.slider.setValue(i)
+            self.assertEqual(p.measurement, saved)
+
+    def test_ctrl_wheel_browses_anatomy_and_path_review_without_placing_centers(self):
+        for anatomy in (None, Mock()):
+            view = Mock(anatomy=anatomy)
+            view.inspect3d.isChecked.return_value = False
+            view.slider.value.return_value = 10
+            event = Mock()
+            event.type.return_value = QEvent.Wheel
+            event.modifiers.return_value = Qt.ControlModifier
+            event.angleDelta.return_value.y.return_value = 240
+            self.assertTrue(Unrolled.eventFilter(view, None, event))
+            view.slider.setValue.assert_called_once_with(12)
+            view.place.assert_not_called()
+            if anatomy is not None:
+                anatomy.paint_event.assert_not_called()
+
     def test_reference_patch_and_xylem_clusters(self):
         plane = np.full((31, 31), 100.)
         valid = np.ones(plane.shape, bool)
@@ -48,6 +161,9 @@ class UnrolledTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             calibration_midpoint({"background": 100, "water": 20})
         self.assertEqual((dark.sum(), bright.sum(), threshold), (5, 6, 160))
+        for cavitated, iodinated in ((False, False), (False, True), (True, False)):
+            d, b, t = xylem_preview(plane, valid, geometry, references, cavitated=cavitated, iodinated=iodinated)
+            self.assertEqual((d.sum(), b.sum(), t), (5*cavitated, 6*iodinated, 160 if iodinated else None))
         self.assertIsNone(xylem_preview(np.full_like(plane, 100), valid, geometry, references)[2])
 
     def test_calibrated_contour_finds_outer_transition(self):
@@ -153,7 +269,12 @@ class UnrolledTests(unittest.TestCase):
             self.assertEqual(p.threshold.value(), 60)
             self.assertFalse(p.threshold.isEnabled())
             self.assertAlmostEqual(p.controls[5].value(), 16, delta=.8)
+            self.assertNotIn("presumed void", p.summary.text())
+            p.cavitated.click()
             self.assertIn("presumed void", p.summary.text())
+            self.assertNotIn("presumed iodine", p.summary.text())
+            p.iodinated.click()
+            self.assertIn("presumed iodine", p.summary.text())
             e.resize(910, 780)
             self.assertEqual(e.width(), 910)
 
@@ -438,7 +559,12 @@ class UnrolledTests(unittest.TestCase):
             panel.controls[2].setValue(2)
             panel.controls[5].setValue(5)
             center, row, col = (axis[20] for axis in editor.frames)
-            for ring, (cy,cx,r) in zip(c.anatomy_rings, np.reshape(panel.measurement["geometry"], (2,3))):
+            panel.inner_percent.setValue(82)
+            self.assertEqual(panel.measurement["inner_rim"], dict(percent=82., source="manual"))
+            circles = np.reshape(panel.measurement["geometry"], (2,3)).tolist()
+            circles.append([*circles[1][:2], 5*.82])
+            self.assertEqual(len(c.anatomy_rings), len(circles))
+            for ring, (cy,cx,r) in zip(c.anatomy_rings, circles):
                 self.assertTrue(ring.visible)
                 delta = ring.pos[:,::-1] - (center+(cy-editor.half)*row+(cx-editor.half)*col)
                 np.testing.assert_allclose(np.linalg.norm(delta,axis=1), r, atol=1e-5)
@@ -453,7 +579,7 @@ class UnrolledTests(unittest.TestCase):
             spot = pixel(editor.canvas, panel.layer, [editor.half,editor.half,0])
             def wheel(delta):
                 event = QWheelEvent(QPointF(spot),QPointF(native.mapToGlobal(spot)),QPoint(),QPoint(0,delta),
-                                    Qt.NoButton,Qt.ControlModifier,Qt.NoScrollPhase,False)
+                                    Qt.NoButton,Qt.NoModifier,Qt.NoScrollPhase,False)
                 QApplication.sendEvent(native,event)
                 app.processEvents()
             def check_stroke():

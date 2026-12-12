@@ -18,6 +18,7 @@ from .grain_redraw import close_drawn_outline, contour_surface, exterior_outline
 from .lighting import install_lighting
 from .ray_pick import section_masks
 from .stake import display_block
+from .stake_ellipse_editor import NapariSlicePan, wheel_steps
 from .views import VOLUME_DISPLAY, volume_render_settings, volume_surface_threshold
 
 
@@ -80,6 +81,8 @@ class GrainViews(QWidget):
         self.xy_canvas = QtViewer(self.xy_scene)
         self.xy_canvas.setMinimumSize(260, 230)
         self.xy_canvas.canvas.native.setMouseTracking(True)
+        self.slice_pan = NapariSlicePan(self.xy_canvas.canvas, self.xy_scene,
+                                       space_enabled=lambda: self.active_brush_mode() is None)
         xy_layout.addWidget(self.xy_canvas, 1)
         self.xy_z = QSlider(Qt.Horizontal)
         self.xy_z.setRange(int(self.lo[0]), int(self.hi[0]))
@@ -354,10 +357,10 @@ class GrainViews(QWidget):
             if (self.pending_stroke is not None and kind in
                     (QEvent.Wheel, QEvent.MouseButtonPress, QEvent.MouseButtonDblClick, QEvent.MouseButtonRelease)):
                 return True
-            if kind == QEvent.Wheel and event.modifiers() == Qt.ControlModifier:
-                delta = event.angleDelta().y()
-                if delta:
-                    self.xy_z.setValue(self.xy_z.value()+int(np.sign(delta))*max(1, abs(delta)//120))
+            if kind == QEvent.Wheel and event.modifiers() & Qt.ControlModifier:
+                steps = wheel_steps(event)
+                if steps:
+                    self.xy_z.setValue(self.xy_z.value()+int(np.sign(steps))*max(1, round(abs(steps))))
                     return True
         if obj is self.canvas.canvas.native:
             if (kind == QEvent.MouseButtonPress and event.button() == Qt.LeftButton

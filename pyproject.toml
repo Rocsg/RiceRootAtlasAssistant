@@ -21,4 +21,4 @@ rice-root-atlas-assistant = "rice_root_atlas_assistant:napari.yaml"
 include = ["rice_root_atlas_assistant*"]
 
 [tool.setuptools.package-data]
-rice_root_atlas_assistant = ["napari.yaml", "stake_references.npz"]
+rice_root_atlas_assistant = ["napari.yaml", "stake_references.npz", "training_plant.png", "protocols.json", "vocabulary.json"]

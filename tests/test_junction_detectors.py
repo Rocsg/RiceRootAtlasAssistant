@@ -10,6 +10,16 @@ from rice_root_atlas_assistant import junction_detectors as jd, junction_mask as
 
 
 class JunctionDetectorTests(unittest.TestCase):
+    def test_axis_targets_exclude_the_estimated_tiller_connection(self):
+        axes = tuple(np.arange(16) for _ in range(3))
+        root = {"path": [[9, 6, 6], [12, 6, 6]], "review": {"path": True},
+                "tiller_guess": {"kind": "estimated", "last_tracked": 1,
+                                 "path": [[9, 6, 6], [7, 6, 6], [1, 6, 6]]}}
+        image = np.ones((16,)*3, dtype=np.float32)
+        target, known = jd.root_labels({"racines": [root]}, axes, 1, image)
+        self.assertTrue(target[10, 6, 6])
+        self.assertFalse(target[3, 6, 6] or known[3, 6, 6])
+
     def test_cube_uses_physical_coordinates_and_checked_centerline(self):
         axes = jd.crop_axes((250, 260, 270), 100)
         self.assertEqual(len(axes[0]), 101)

@@ -7,14 +7,130 @@ from unittest.mock import patch
 import numpy as np
 import tifffile
 from napari.components import ViewerModel
+from qtpy.QtCore import QPoint, Qt
 from qtpy.QtWidgets import QApplication, QLineEdit
 from qtpy.QtTest import QTest
 
+from rice_root_atlas_assistant.junction_views import JunctionViews
 from rice_root_atlas_assistant.project import read_project, write_project
 from rice_root_atlas_assistant.widget import Assistant, RootNameValidator
 
 
 class ProjectTests(unittest.TestCase):
+    def test_masked_project_can_pick_t0_after_detector_failure_or_without_running_it(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp, patch.object(Assistant, "open_views"), \
+                patch("rice_root_atlas_assistant.center_flow.CenterFlow.maybe_train"), \
+                patch("rice_root_atlas_assistant.junction.detect",
+                      side_effect=ValueError("Incompatible junction model")) as detect:
+            folder = Path(tmp)
+            source = folder / "source.tif"
+            tifffile.imwrite(source, np.zeros((32,)*3, np.uint8), photometric="minisblack")
+            editor = Assistant(ViewerModel())
+            try:
+                editor.load(source, new_folder=folder)
+                mask = dict(nodes=[[0, 3, 3], [31, 3, 3]], radii=[2, 2],
+                            axes=[[1, 0], [0, 1]], material="unknown")
+                editor.accept_wizard_stake(mask)
+                steps = {button.text(): button for button in editor.wizard_step_buttons}
+                for label in ("Center", "Place T0 manually…"):
+                    steps[label].click()
+                    dialog = editor.wizard_window
+                    if label == "Center":
+                        with self.assertRaisesRegex(ValueError, "Incompatible"):
+                            dialog.future.result(timeout=5)
+                        dialog.poll()
+                        self.assertIn("Incompatible", dialog.status.text())
+                    app.processEvents()
+                    self.assertIsNone(dialog.future)
+                    detect.assert_called_once()
+                    xy = dialog.findChild(JunctionViews).planes[0]
+                    xy.slider.setValue(10 if label == "Center" else 15)
+                    self.assertTrue(dialog.apply.isVisible())
+                    self.assertEqual(dialog.apply.text(), "Save T0")
+                    self.assertFalse(dialog.apply.isEnabled())
+                    rect = xy.image_rect
+                    click = QPoint(rect.x()+rect.width()//4, rect.y()+rect.height()//3)
+                    expected = list(xy.native_point(click))
+                    QTest.mouseClick(xy.image, Qt.LeftButton, pos=click)
+                    self.assertEqual(list(xy.point), expected)
+                    self.assertTrue(dialog.apply.isEnabled())
+                    dialog.apply.click()
+                    self.assertIsNone(editor.wizard_window)
+                    state = read_project(folder)
+                    self.assertEqual(state["talles"], [expected])
+                    self.assertEqual(state["tuteurs"], [mask])
+                    self.assertTrue(editor.start_button.isEnabled())
+            finally:
+                if editor.wizard_window is not None:
+                    editor.wizard_window.reject()
+                editor.retire()
+                editor.close()
+
+    def test_background_then_manual_t0_enables_immediate_tracking_without_stake(self):
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp, patch.object(Assistant, "open_views"), \
+                patch("rice_root_atlas_assistant.center_flow.CenterFlow.maybe_train"), \
+                patch("rice_root_atlas_assistant.center_flow.CenterFlow.refresh_shared_model"):
+            folder = Path(tmp)
+            source = folder / "source.tif"
+            y, x = np.ogrid[:41, :41]
+            volume = np.random.default_rng(42).integers(58, 65, (48, 41, 41), dtype=np.uint8)
+            volume[:, (y-20)**2+(x-20)**2 <= 25] = 160
+            tifffile.imwrite(source, volume, photometric="minisblack")
+            editor = Assistant(ViewerModel())
+            try:
+                editor.load(source, new_folder=folder)
+                self.assertFalse(editor.start_button.isEnabled())
+                steps = {button.text(): button for button in editor.wizard_step_buttons}
+                steps["Background"].click()
+                background = editor.wizard_window
+                background.future.result(timeout=5)
+                background.poll()
+                self.assertTrue(background.apply.isEnabled())
+                background.apply.click()
+                self.assertIsNone(editor.wizard_window)
+                self.assertIsNotNone(read_project(folder).get("background_noise"))
+
+                t0 = [30, 20, 20]
+                editor.set_focus(t0)
+                steps["Center"].click()
+                center = editor.wizard_window
+                self.assertIsNone(center.future)
+                views = center.findChild(JunctionViews)
+                self.assertEqual(list(views.cursor), t0)
+                xy = views.planes[0]
+                xy.slider.setValue(31)
+                self.assertFalse(center.apply.isEnabled())
+                xy.slider.setValue(t0[0])
+                app.processEvents()
+                QTest.mouseClick(xy.image, Qt.LeftButton, pos=QPoint(xy.image_rect.center()))
+                self.assertTrue(center.apply.isEnabled())
+                self.assertIsNone(read_project(folder).get("junction_slot"))
+                center.apply.click()
+
+                self.assertIsNone(editor.wizard_window)
+                state = read_project(folder)
+                self.assertEqual(state["junction_slot"], 1)
+                self.assertEqual(state["talles"], [t0])
+                self.assertFalse(state.get("tuteurs"))
+                self.assertEqual(editor.tiller.currentText(), "T0")
+                self.assertTrue(editor.start_button.isEnabled())
+                self.assertTrue(editor.up_button.isEnabled())
+
+                editor.marker.data = [[20, 20, 20]]
+                with patch.object(editor.center_flow, "next_chunk") as next_chunk:
+                    editor.start_button.click()
+                next_chunk.assert_called_once_with()
+                self.assertGreater(len(editor.proposal), 1)
+                self.assertLess(editor.proposal[-1, 0], 20)
+                self.assertIsNotNone(read_project(folder)["brouillon"])
+            finally:
+                if editor.wizard_window is not None:
+                    editor.wizard_window.reject()
+                editor.retire()
+                editor.close()
+
     def test_junction_t0_preserves_existing_association_and_is_default_on_reopen(self):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp, patch.object(Assistant, "open_views"), \
@@ -234,7 +350,7 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(resumed.code.text(), "A2")
             self.assertFalse(resumed.marker.correction)
             np.testing.assert_array_equal(resumed.marker.data,first.marker.data[-1:])
-            self.assertIn("Ancienne correction", resumed.status.text())
+            self.assertIn("Previous two-click correction interrupted", resumed.status.text())
             self.assertEqual(resumed.counts.item(0, 2).text(), "1")
             np.testing.assert_array_equal(resumed.seed, first.seed)
             resumed.accept()

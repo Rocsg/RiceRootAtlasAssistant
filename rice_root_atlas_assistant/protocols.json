@@ -1,0 +1,38 @@
+{
+  "TILLER": {
+    "description": "Roots are cut and stained with iodine. The xylem and the conducting tissues of the root–shoot junction appear bright. Some scans extend up to the tillers.",
+    "iodine": true
+  },
+  "TILLER V2": {
+    "description": "In development. This time-resolved variant of TILLER is intended to capture successive stages of iodine staining using three pumps. A scan labelled simply TILLER does not imply a time series.",
+    "iodine": true
+  },
+  "ATLAS": {
+    "description": "Roots are cut farther below the junction than in TILLER and stained with iodine. The taller field of view includes longer stretches of root with bright xylem; the focus is on the roots rather than the junction.",
+    "iodine": true
+  },
+  "MAZE": {
+    "description": "The focus is on aerenchyma. MAZE alone uses no iodine. Some scans also cover long stretches of leaf: the central midrib is followed through the leaf sheath. Unrolling these leaf structures is a future analysis.",
+    "iodine": false
+  },
+  "TILLER-MAZE": {
+    "description": "The same plant is studied with both protocols: TILLER iodine staining highlights the xylem and the conducting tissues of the junction, while MAZE focuses on aerenchyma. If the scan includes the upper plant, the central midrib can also be followed through the leaf sheath.",
+    "iodine": true
+  },
+  "HOLLOW STATIC": {
+    "description": "Excised organs are placed in a tube, with many roots imaged all the way to their tips. A thin cylindrical exoskeleton replaces the stake. A virtual T0 landmark is set before unrolling the roots to study how aerenchyma is distributed along them. The meristem is a future target for synchrotron imaging.",
+    "iodine": null
+  },
+  "HOLLOW DYNAMIC": {
+    "description": "A small portion of the root system is imaged without iodine every four hours over 72 hours to follow aerenchyma formation over time.",
+    "iodine": false
+  },
+  "DOLORES": {
+    "description": "A living plant is enclosed and sealed with tape to prevent it from drying out. A few roots are followed along their length without iodine.",
+    "iodine": false
+  },
+  "BUILDERS": {
+    "description": "Time-resolved imaging follows the meristem at the cellular rather than organ scale. An exoskeleton supports the specimen instead of a stake.",
+    "iodine": null
+  }
+}

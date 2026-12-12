@@ -3,11 +3,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import Mock, patch
+from qtpy.QtCore import QPoint, QPointF, Qt
+from qtpy.QtGui import QWheelEvent
+from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication
 
 import numpy as np
 
-from rice_root_atlas_assistant.views import Companion, atlas_palette, depth_opacities, overview, section
+from rice_root_atlas_assistant.views import Companion, SectionView, atlas_palette, depth_opacities, overview, section
 from rice_root_atlas_assistant.overview_cache import cached_overview, source_stamp
 
 
@@ -187,6 +190,31 @@ class ViewTests(unittest.TestCase):
                 self.assertEqual(plane.shape, (11,11))
                 indices = np.array([point[0], point[axis]]) - origin
                 self.assertEqual(plane[tuple(indices)], volume[point])
+
+    def test_section_navigation_does_not_pick_an_annotation(self):
+        self.__class__.app = app = QApplication.instance() or QApplication([])
+        for axis in (1, 2):
+            with self.subTest(axis=axis):
+                view = SectionView(axis)
+                self.addCleanup(view.close)
+                point = np.array([4, 5, 6])
+                view.update_section(np.zeros((10, 11, 12)), point, (0, 1))
+                picked, browsed = Mock(), Mock()
+                view.picked.connect(picked)
+                view.browsed.connect(browsed)
+                pos = QPointF(view.rect().center())
+                for modifier in (Qt.NoModifier, Qt.ControlModifier):
+                    app.sendEvent(view, QWheelEvent(pos, pos, QPoint(), QPoint(0, 120),
+                                                   Qt.NoButton, modifier, Qt.NoScrollPhase, False))
+                self.assertEqual(view.zoom_level, 1.)
+                expected = point.copy()
+                expected[3-axis] += 1
+                np.testing.assert_array_equal(browsed.call_args.args[0], expected)
+                QTest.mousePress(view, Qt.MiddleButton, pos=QPoint(10, 20))
+                QTest.mouseRelease(view, Qt.MiddleButton, pos=QPoint(30, 45))
+                np.testing.assert_array_equal(view.pan_offset, [25, 20])
+                picked.assert_not_called()
+                browsed.assert_called_once()
 
     def test_mask_interpolated_and_extended_on_reduced_grid(self):
         volume = np.full((19,31,25), 91, np.uint8)

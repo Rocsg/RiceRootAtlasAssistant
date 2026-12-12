@@ -51,7 +51,8 @@ class RecentLog(logging.Handler):
         elif message.startswith("Validation GL : début"):
             self.gl_repeats.clear()
         elif (message.startswith("Error drawing visual <") or
-              ("GL_INVALID_VALUE" in message or "glVertexAttribPointer" in message)
+              ("GL_INVALID_VALUE" in message or "glVertexAttribPointer" in message or
+               "glTexSubImage2D" in message)
               and record.levelno >= logging.WARNING):
             key = (record.name,message)
             n = self.gl_repeats.get(key,0)+1
@@ -91,8 +92,25 @@ class RecentLog(logging.Handler):
             self.handleError(record)
 
 
+def _texture_context(exc):
+    tb = exc.__traceback__
+    while tb:
+        frame = tb.tb_frame
+        if (frame.f_globals.get("__name__") == "vispy.scene.canvas" and
+                frame.f_code.co_name == "draw_visual"):
+            node = frame.f_locals.get("node")
+            canvas = frame.f_locals["self"]
+            return f"canvas={id(canvas):#x}, visuel au flush={type(node).__name__} {id(node):#x}"
+        tb = tb.tb_next
+    return "canvas non identifié"
+
+
 def _notification(event):
     exc = getattr(event, "exception", None)
+    if exc and "glTexSubImage2D" in event.message:
+        log.error("Napari %s: %s (%s)", event.severity, event.message, _texture_context(exc),
+                  exc_info=(type(exc), exc, exc.__traceback__))
+        return
     log.log(logging.ERROR if exc else logging.INFO, "Napari %s: %s", event.severity,
             event.message, exc_info=(type(exc), exc, exc.__traceback__) if exc else None)
 

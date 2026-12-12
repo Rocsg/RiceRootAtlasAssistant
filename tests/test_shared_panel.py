@@ -10,11 +10,28 @@ from qtpy.QtCore import QPoint, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QComboBox, QSplitter
 
-from rice_root_atlas_assistant import shared_panel, stake_training
+from rice_root_atlas_assistant import shared_panel, stake_segformer3d
 from rice_root_atlas_assistant.training_events import TrainingDetail, VALIDATION_PREFIX
 
 
 class SharedPanelTests(unittest.TestCase):
+    def setUp(self):
+        role = patch.object(shared_panel.admin, "is_admin", return_value=True)
+        role.start()
+        self.addCleanup(role.stop)
+
+    def test_regular_user_cannot_start_training(self):
+        with TemporaryDirectory() as folder, \
+                patch.object(shared_panel.admin, "is_admin", return_value=False), \
+                patch.object(shared_panel.lib, "library_folder", return_value=Path(folder)), \
+                patch.object(shared_panel, "create_worker") as worker:
+            panel = shared_panel.SharedPanel(None)
+            self.assertFalse(panel.junction_training.isEnabled())
+            with self.assertRaises(PermissionError):
+                panel.train()
+            worker.assert_not_called()
+            panel.close()
+
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
@@ -95,6 +112,24 @@ class SharedPanelTests(unittest.TestCase):
             panel.finished()
             self.assertTrue(panel.start.isEnabled())
             self.assertTrue(panel.junction_training.isEnabled())
+            from rice_root_atlas_assistant import brush_segmentation, tiller_surface
+            from rice_root_atlas_assistant.training_map import TrainingMap
+            self.assertIsInstance(panel.brush_training.parentWidget(), TrainingMap)
+            self.assertEqual(panel.brush_training.text(), "Train jonction/tiller from brush")
+            self.assertTrue(panel.brush_training.font().bold())
+            panel.brush_training.click()
+            self.assertIs(create_worker.call_args.args[0], brush_segmentation.train_and_activate)
+            panel.finished()
+            panel.surface_training.click()
+            self.assertIs(create_worker.call_args.args[0], tiller_surface.train_and_activate)
+            panel.finished()
+            from rice_root_atlas_assistant import joint_segformer3d
+            panel.joint_training.click()
+            self.assertIs(create_worker.call_args.args[0], joint_segformer3d.train_and_activate)
+            self.assertEqual(panel.joint_training.text(), "Train joint root/junction/grain")
+            buttons = panel.findChildren(type(panel.joint_training))
+            self.assertFalse(any("pilot" in b.text().lower() for b in buttons))
+            panel.finished()
             panel.close()
 
     def test_stake_click_starts_training_directly_in_shared_panel(self):
@@ -104,10 +139,10 @@ class SharedPanelTests(unittest.TestCase):
             panel = shared_panel.SharedPanel(None)
             panel.selected = Mock(return_value={"population"})
 
-            self.assertEqual(panel.stake_training.text(), "Train stake model")
+            self.assertEqual(panel.stake_training.text(), "Train stake SegFormer3D")
             panel.stake_training.click()
             args, kwargs = create_worker.call_args
-            self.assertEqual(args, (stake_training.train_and_activate, Path(folder), ["population"]))
+            self.assertEqual(args, (stake_segformer3d.train_and_activate, Path(folder), ["population"]))
             self.assertIs(kwargs["cancelled"], panel.stop)
             create_worker.return_value.start.assert_called_once_with()
             self.assertIn("Stake training", panel.elapsed.text())

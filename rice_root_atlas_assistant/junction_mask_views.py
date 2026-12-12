@@ -46,9 +46,16 @@ class JunctionMaskViews(QWidget):
         self.has_junction_mask = bool(self.mask.any())
         self.last_plane = None
         self.image_rect = QRect()
+        self.viewport_origin = np.zeros(2, dtype=int)
+        self.viewport_shape = (len(self.ys), len(self.xs))
+        self.pan_offset = np.zeros(2)
+        self.zoom_level = 0.
         self.image = ScrollSlice()
-        self.image.setToolTip("Click to place contour vertices; scroll to browse Z.")
+        self.image.setFocusPolicy(Qt.ClickFocus)
+        self.image.setToolTip(f"Click to place contour vertices. {self.image.toolTip()}.")
         self.image.clicked.connect(self.add_vertex)
+        self.image.zoomed.connect(self.zoom)
+        self.image.panned.connect(self.pan)
         self.image.resized.connect(self.render)
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, size[0]-1)
@@ -65,6 +72,7 @@ class JunctionMaskViews(QWidget):
         self.recovery_feedback.setWordWrap(True)
         self.recovery_feedback.hide()
         self.apply_outline = QPushButton("Apply contour")
+        self.apply_outline.setToolTip("Enter: apply the contour on this slice.")
         self.apply_outline.clicked.connect(self.apply_contour)
         self.remove_vertex = QPushButton("Undo vertex")
         self.remove_vertex.clicked.connect(self.undo_vertex)
@@ -73,6 +81,14 @@ class JunctionMaskViews(QWidget):
         self.fill = QPushButton("Interpolate manual slices")
         self.fill.clicked.connect(self.interpolate)
         self.run_detectors = QPushButton("Run learned detectors")
+        self.run_joint = QPushButton("Run lightweight tissue pilot", self)
+        self.run_joint_net = QPushButton("Segment root / junction / grain", self)
+        self.run_joint_net.setStyleSheet("QPushButton { padding: 6px; font-weight: bold; } "
+                                         "QPushButton:enabled { color: white; background: #186c87; }")
+        trained = "joint_segformer3d" in detectors
+        self.run_joint_net.setEnabled(trained)
+        self.run_joint_net.setToolTip("Show all three tissues without changing the saved annotation." if trained
+                                      else "Train joint root/junction/grain in Shared models first.")
         self.score_choice = QComboBox()
         self.score_choice.addItem("No learned overlay", None)
         self.root_threshold = QSpinBox()
@@ -94,6 +110,11 @@ class JunctionMaskViews(QWidget):
         jump_shoot.clicked.connect(lambda: self.slider.setValue(self.nearest_z(shoot_z)))
 
         layout = QVBoxLayout(self)
+        layout.addWidget(self.run_joint_net)
+        legend = QLabel("Root: magenta   ·   Junction: yellow   ·   Grain: green   |   Preview only"
+                        if trained else "Not trained yet: Shared models → Train joint root/junction/grain")
+        legend.setWordWrap(True)
+        layout.addWidget(legend)
         layout.addWidget(self.image, 1)
         layout.addWidget(self.position)
         layout.addWidget(self.slider)
@@ -103,15 +124,23 @@ class JunctionMaskViews(QWidget):
             for control in controls:
                 row.addWidget(control)
             layout.addLayout(row)
-        if detectors:
-            row = QHBoxLayout()
-            for control in (self.run_detectors, self.score_choice, self.root_threshold, self.use_tissue):
-                row.addWidget(control)
-            layout.addLayout(row)
-        else:
-            for control in (self.run_detectors, self.score_choice, self.root_threshold, self.use_tissue):
-                control.setParent(self)
-                control.hide()
+        layout.addWidget(self.score_choice)
+        self.score_choice.hide()
+        self.other_models = QPushButton("Compare other models…")
+        self.other_models.setCheckable(True)
+        self.other_models.setVisible(any(k != "joint_segformer3d" for k in detectors))
+        layout.addWidget(self.other_models)
+        comparison = QWidget()
+        row = QHBoxLayout(comparison)
+        row.setContentsMargins(0, 0, 0, 0)
+        for control in (self.run_detectors, self.run_joint, self.root_threshold, self.use_tissue):
+            row.addWidget(control)
+        self.run_detectors.setVisible(any(k in ("root_axes", "junction_tissue") for k in detectors))
+        self.run_joint.setVisible("joint_tissue" in detectors)
+        self.use_tissue.setVisible("junction_tissue" in detectors)
+        layout.addWidget(comparison)
+        comparison.hide()
+        self.other_models.toggled.connect(comparison.setVisible)
         layout.addWidget(self.feedback)
         layout.addWidget(self.recovery_feedback)
         self.refresh()
@@ -235,8 +264,9 @@ class JunctionMaskViews(QWidget):
         rect = self.image_rect
         if not rect.contains(pos):
             return
-        y = (pos.y()-rect.top()+.5)*len(self.ys)/rect.height()-.5
-        x = (pos.x()-rect.left()+.5)*len(self.xs)/rect.width()-.5
+        h, w = self.viewport_shape
+        y = self.viewport_origin[0]+(pos.y()-rect.top()+.5)*h/rect.height()-.5
+        x = self.viewport_origin[1]+(pos.x()-rect.left()+.5)*w/rect.width()-.5
         self.drafts.setdefault(self.index, []).append((y, x))
         self.feedback.clear()
         self.edited()
@@ -278,12 +308,18 @@ class JunctionMaskViews(QWidget):
         self.edited()
 
     def show_scores(self, scores):
-        labels = {"root_axes": "Root-axis contact cue (magenta)", "junction_tissue": "Junction score (yellow)"}
-        self.scores = scores
+        labels = {"root_axes": "Root-axis contact cue (magenta)", "junction_tissue": "Junction score (yellow)",
+                  "joint_tissue": "Pilot: root (magenta), junction (yellow), grain (green)",
+                  "joint_segformer3d": "SegFormer3D: root (magenta), junction (yellow), grain (green)"}
+        self.scores.update(scores)
         self.score_choice.clear()
         self.score_choice.addItem("No learned overlay", None)
-        for kind in scores:
+        for kind in self.scores:
             self.score_choice.addItem(labels[kind], kind)
+        self.score_choice.setVisible(bool(self.scores))
+        for kind in ("joint_tissue", "joint_segformer3d"):
+            if kind in scores:
+                self.score_choice.setCurrentIndex(self.score_choice.findData(kind))
         if "junction_tissue" in scores and not (self.mask.any() or self.anchors or self.drafts):
             if self.use_learned_mask():
                 return "Tissue mask ready to review and save."
@@ -323,6 +359,17 @@ class JunctionMaskViews(QWidget):
         self.update_between_anchors("Tissue mask shown in cyan. Review it, then use the green Save button.")
         return True
 
+    def zoom(self, steps):
+        self.zoom_level = float(np.clip(self.zoom_level+steps, 0, 10))
+        self.render()
+
+    def pan(self, dy, dx):
+        if self.image_rect.isEmpty():
+            return
+        self.pan_offset -= (np.array([dy, dx])*self.viewport_shape
+                            / [self.image_rect.height(), self.image_rect.width()])
+        self.render()
+
     def render(self):
         i = self.index
         z = self.zs[i]
@@ -336,7 +383,12 @@ class JunctionMaskViews(QWidget):
         rgb = np.repeat(self.last_plane[1][..., None], 3, axis=2)
         section = self.mask[i]
         kind = self.score_choice.currentData()
-        if kind in self.scores:
+        if kind in ("joint_tissue", "joint_segformer3d") and kind in self.scores:
+            labels = self.scores[kind][i]
+            for k, color in enumerate(((255, 65, 200), (255, 220, 40), (40, 255, 80)), start=1):
+                hit = labels == k
+                rgb[hit] = .35*rgb[hit]+.65*np.asarray(color)
+        elif kind in self.scores:
             color = (255, 65, 200) if kind == "root_axes" else (255, 220, 40)
             if kind == "root_axes":
                 values = self.axis_scores_on_slice(i)
@@ -349,14 +401,19 @@ class JunctionMaskViews(QWidget):
             cyan = np.array([0, 220, 255])
             rgb[section] = .7*rgb[section]+.3*cyan
             rgb[section & ~binary_erosion(section)] = cyan
-        h, w = section.shape
+        shape = np.array(section.shape)
+        h, w = self.viewport_shape = np.maximum(1, np.rint(shape*1.25**(-self.zoom_level)).astype(int))
+        base = (shape-self.viewport_shape)//2
+        self.pan_offset = np.clip(self.pan_offset, -base, shape-self.viewport_shape-base)
+        y0, x0 = self.viewport_origin = np.rint(base+self.pan_offset).astype(int)
+        rgb = np.ascontiguousarray(rgb[y0:y0+h, x0:x0+w])
         image = QImage(rgb.data, w, h, rgb.strides[0], QImage.Format_RGB888)
         pixmap = QPixmap.fromImage(image).scaled(self.image.size(), Qt.KeepAspectRatio)
         self.image_rect = QRect(0, 0, pixmap.width(), pixmap.height())
         self.image_rect.moveCenter(self.image.rect().center())
 
         def display(y, x):
-            return QPointF((x+.5)*pixmap.width()/w, (y+.5)*pixmap.height()/h)
+            return QPointF((x-x0+.5)*pixmap.width()/w, (y-y0+.5)*pixmap.height()/h)
 
         painter = QPainter(pixmap)
         if i == self.nearest_z(self.t0[0]):

@@ -11,7 +11,7 @@ from qtpy.QtCore import QEvent, QPoint, QSignalBlocker, Qt, QTimer
 from qtpy.QtGui import QValidator
 from qtpy.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QFileDialog, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QVBoxLayout, QWidget,
-    QTableWidget, QTableWidgetItem, QAbstractItemView,
+    QTableWidget, QTableWidgetItem, QAbstractItemView, QProgressDialog, QInputDialog,
     QListWidget, QListWidgetItem, QMenu, QMessageBox, QDoubleSpinBox, QFormLayout, QHBoxLayout, QScrollArea, QGroupBox,
 )
 
@@ -22,9 +22,11 @@ from .endpoints import endpoint_observation, resolve_endpoint
 from .views import Companion, annotation_points, green_center_size, review_colors, camera_state, restore_camera
 from .project import MANIFEST, read_project, write_project, apply_pending_refit
 from .overview_cache import source_stamp
+from .observations import append_observation
 from .ray_pick import section_masks
 from .stones import StoneMask
 from . import stake
+from .stake_ellipse_editor import NapariSlicePan
 from . import diagnostics
 from .spline import NoSpline, fit_preview
 from .center_flow import CenterFlow, checkpoint, root_id
@@ -32,7 +34,7 @@ from .unrolled import Unrolled, shift_between_anchors, unrolled_weights
 from .tiff_properties import DEFAULT_SETTINGS_UM, UNCALIBRATED_VOXEL_UM
 from .window_layout import WindowCloseTracker, restore_window, window_geometry
 
-DEBUG_PROJECT = Path("/home/rfernandez/Data/Tests/Test/")
+DEBUG_PROJECT = Path.home() / "Data/Tests/Test"
 REVIEW_FIELDS = (("path", "Path checked"), ("stele", "Stele checked"),
                  ("contour", "Outer contour checked"),
                  ("aerenchyma", "Aerenchyma checked"))
@@ -97,6 +99,8 @@ class Assistant(QWidget):
         super().__init__()
         diagnostics.install()
         self.viewer = napari_viewer
+        window = getattr(self.viewer, "window", None)
+        self.slice_pan = NapariSlicePan(window._qt_viewer.canvas, self.viewer) if window is not None else None
         self.volume = self.source = self.marker = self.preview = None
         self.growth_marker = None
         self.parked_preview = None
@@ -190,9 +194,21 @@ class Assistant(QWidget):
             button.setStyleSheet(
                 "QPushButton:enabled { background: #d5d1be; color: #242012; }"
                 "QPushButton:enabled:hover { background: #e4dfc8; }")
-            wizard_steps.addWidget(button, 1)
+            if stage != "junction_mask":
+                wizard_steps.addWidget(button, 1)
+            else:
+                button.setText("Junction · root / junction / grain segmentation…")
+                button.setStyleSheet("QPushButton:enabled { color: white; background: #186c87; "
+                                     "font-weight: bold; padding: 5px; }")
+                joint_wizard_button = button
             self.wizard_step_buttons.append(button)
+            button.setProperty("stageLabel",button.text())
         layout.addLayout(wizard_steps)
+        manual_t0 = self.button("Place T0 manually…", lambda: self.open_wizard(only="manual_t0"))
+        manual_t0.setToolTip("Pick the root-shoot junction on a slice without running a detector.")
+        self.wizard_step_buttons.append(manual_t0)
+        layout.addWidget(manual_t0)
+        layout.addWidget(joint_wizard_button)
         for button in (self.wizard_button, *self.wizard_step_buttons):
             button.setEnabled(False)
         self.stake_button = self.button("Cancel input", self.begin_stake)
@@ -271,6 +287,7 @@ class Assistant(QWidget):
             if label == "Isotropic voxel":
                 field.valueChanged.connect(self.sync_shoot_zone)
                 field.valueChanged.connect(self.sync_grain_zone)
+                field.valueChanged.connect(self.sync_stake_color)
                 field.valueChanged.connect(self.sync_junction_zone)
         form.addRow(self.center_button)
         self.undo_button = self.button("Undo edit", self.undo)
@@ -302,6 +319,9 @@ class Assistant(QWidget):
         self.root_list.itemClicked.connect(self.show_root_info)
         self.root_list.itemDoubleClicked.connect(self.edit_list_name)
         layout.addWidget(self.root_list)
+        self.mosaic_button = self.button("Export verified paths to Fiji…", self.mosaic_dialog)
+        self.mosaic_button.setEnabled(False)
+        layout.addWidget(self.mosaic_button)
         self.summary = QCheckBox("Counts · 0 validated roots")
         layout.addWidget(self.summary)
         self.counts = QTableWidget(0, 3)
@@ -313,6 +333,7 @@ class Assistant(QWidget):
         self.counts.hide()
         self.summary.toggled.connect(self.counts.setVisible)
         layout = section("Log")
+        layout.addWidget(self.button("Add observation…", self.add_observation))
         self.console = QPlainTextEdit()
         self.console.setReadOnly(True)
         self.console.setMaximumBlockCount(500)
@@ -651,6 +672,7 @@ class Assistant(QWidget):
 
     def count_roots(self):
         self.export_action.setEnabled(bool(self.roots))
+        self.mosaic_button.setEnabled(any(r.get("review", {}).get("path") for r in self.roots))
         names = self.root_labels()
         self.root_list.clear()
         statuses = [False]*len(self.roots)
@@ -1110,7 +1132,7 @@ class Assistant(QWidget):
     def save_wizard_state(self, **updates):
         write_project(self.project, dict(self.snapshot(), **updates))
         self.loaded_state.update(updates)
-        if self.companion is not None and {"shoot_transition", "junction_slot", "talles"} & updates.keys():
+        if self.companion is not None and {"joint_region_map","junction_tiller_map", "shoot_transition", "junction_slot", "talles"} & updates.keys():
             self.sync_shoot_zone()
         if self.companion is not None and {"grain_surface", "junction_slot", "talles"} & updates.keys():
             self.sync_grain_zone()
@@ -1144,6 +1166,14 @@ class Assistant(QWidget):
         self.companion.set_grain_zone(grain)
 
     def sync_shoot_zone(self, *args):
+        from . import brush_map
+        for field,label in ((brush_map.FIELD,"Shoot"),(brush_map.JOINT,"Junction")):
+            record = self.loaded_state.get(field)
+            for button in getattr(self,"wizard_step_buttons",()):
+                original = button.property("stageLabel")
+                if original and original.split(" ·")[0] == label:
+                    outdated = record is not None and record.get("model_revision") != brush_map.version(field)
+                    button.setText(original + (" · ↻ model updated" if outdated else ""))
         if self.companion is None:
             return
         from .shoot_transition import saved_annotation
@@ -1154,6 +1184,26 @@ class Assistant(QWidget):
                       if slot is not None and 1 <= slot <= len(tillers) else None)
         self.companion.set_shoot_zone(annotation, self.stakes, self.background_noise,
                                       self.image.contrast_limits)
+        keys = []
+        for field in (brush_map.JOINT,brush_map.FIELD):
+            record = self.loaded_state.get(field)
+            if (record and slot is not None and 1 <= slot <= len(tillers)
+                and np.array_equal(record["t0"],tillers[slot-1])
+                and record["voxel"] == self.fit_fields[0].value()
+                and tuple(record["shape"]) == self.volume.shape):
+                keys.append((field,record["file"]))
+        key = (self.project,tuple(keys)) if keys else None
+        if key != self.companion.brush_key:
+            try:
+                grids = {field:brush_map.load(self,corrected=True,field=field) for field,_ in keys}
+                grid = brush_map.fuse(grids.get(brush_map.JOINT),grids.get(brush_map.FIELD))
+            except (OSError,ValueError,KeyError) as exc:
+                self.companion.set_brush_region(None,None)
+                self.message(f"Saved tissue map unavailable in 3D: {exc}")
+            else:
+                self.companion.set_brush_region(key,grid)
+                if brush_map.FIELD in grids and brush_map.JOINT not in grids:
+                    self.message("Atlas: Shoot alone cannot identify roots. Run Junction → Segment root / junction / grain.")
 
     @property
     def junction_slot(self):
@@ -1328,6 +1378,7 @@ class Assistant(QWidget):
 
     def connect_companion(self):
         self.refresh_tracking_status()
+        self.sync_stake_color()
         if self.stones is not None:
             self.companion.set_stone_mask(self.stones, self.stones_hidden.isChecked())
         self.sync_shoot_zone()
@@ -1337,6 +1388,7 @@ class Assistant(QWidget):
             canvas = self.viewer.window._qt_viewer.canvas
             canvas._scene_canvas.events.draw.connect(self.sync_xy_frame, position="last")
         self.companion.picked.connect(self.pick_companion_section)
+        self.companion.section_browsed.connect(self.set_focus)
         self.companion.voxel_picked.connect(self.add_companion_marker)
         self.companion.draft_picked.connect(self.pick_draft_center)
         self.companion.manual_correction_active = lambda: self.marker.correction
@@ -1467,11 +1519,17 @@ class Assistant(QWidget):
         except (OSError, ValueError) as exc:
             self.message(f"Mask was not saved: {exc}")
 
+    def sync_stake_color(self, *_):
+        if self.companion is not None:
+            self.companion.set_stake_color(() if self.mask_enabled.isChecked() else self.stakes,
+                                           self.fit_fields[0].value())
+
     def refresh_stake_display(self, enabled):
         masks = list(self.stakes) if enabled else []
         self.update_masked_xy(enabled)
         if self.companion is not None:
             self.companion.set_stake_masks(masks)
+            self.companion.set_stake_color(() if enabled else self.stakes,self.fit_fields[0].value())
             self.sync_shoot_zone()
 
     def update_masked_xy(self, stake_enabled):
@@ -1479,6 +1537,20 @@ class Assistant(QWidget):
         stones = self.stones if self.stones_hidden.isChecked() else None
         self.image.data = (stake.lazy_display(self.volume, masks, noise=self.background_noise, stones=stones)
                            if masks or stones is not None else self.volume)
+
+    def add_observation(self):
+        if self.project is None or self.volume is None:
+            raise ValueError("Open a plant project before adding an observation.")
+        project = Path(self.project)
+        z, y, x = map(int, self.focus)
+        camera = (self.companion.scene.camera if self.companion is not None
+                  else self.viewer.camera if self.viewer.dims.ndisplay == 3 else None)
+        state = camera_state(camera) if camera is not None else None
+        text, ok = QInputDialog.getMultiLineText(
+            self, "Add observation", f"Keyword or observation at X {x}, Y {y}, Z {z}:")
+        if ok:
+            append_observation(project, text, dict(x=x, y=y, z=z), state)
+            self.message("Observation saved in the plant journal.")
 
     def focus_tiller(self, index):
         if self.companion is not None:
@@ -2271,6 +2343,43 @@ class Assistant(QWidget):
         diagnostics.log.info("%s : vues synchronisées et projet sauvegardé (%s)",tag,names[-1])
         self.message(f"{names[-1]} accepted and saved." if self.project else f"{names[-1]} accepted.")
         self.center_flow.maybe_train()
+
+    def mosaic_dialog(self):
+        from .mosaic import export_mosaic
+        from .population import plant_protocol
+        from .tiff_properties import voxel_size_um
+        parent = QFileDialog.getExistingDirectory(self, "Save Fiji mosaics in a new subfolder of…",
+                                                  str(self.project or ""))
+        if not parent:
+            return
+        threshold = self.anatomy_threshold
+        if threshold is None:
+            lo, hi = self.image.contrast_limits
+            threshold, ok = QInputDialog.getDouble(self, "Anatomy for export",
+                "No locked anatomy threshold. Dark threshold for this export only:",
+                getattr(self, "calibration_preview", (lo+hi)/2), -1e30, 1e30, 4)
+            if not ok:
+                return
+        protocols = plant_protocol(self.project)
+        tip_first = isinstance(protocols, str) and "HOLLOW STATIC" in {
+            part.strip().upper() for part in protocols.split("+")}
+        dialog = QProgressDialog("Preparing Fiji mosaics…", "Cancel", 0, 0, self)
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.show()
+
+        def progress(name):
+            dialog.setLabelText(f"Exporting {name}…")
+            QApplication.processEvents()
+            if dialog.wasCanceled():
+                raise ValueError("Export cancelled.")
+
+        try:
+            folder = export_mosaic(parent, self.volume, zip(self.root_labels(), self.roots),
+                                   voxel_size_um(self.source), threshold, self.anatomy_references,
+                                   tip_first=tip_first, progress=progress)
+        finally:
+            dialog.close()
+        self.message(f"Fiji mosaics saved: {folder}")
 
     def export_dialog(self):
         if not self.roots:

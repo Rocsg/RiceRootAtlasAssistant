@@ -4,10 +4,11 @@ from napari.components import ViewerModel
 from napari.qt import QtViewer
 from qtpy.QtCore import QEvent, Qt, Signal
 from qtpy.QtGui import QColor, QImage, QPainter
-from qtpy.QtWidgets import QCheckBox, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
+from qtpy.QtWidgets import QCheckBox, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from .core import root_names, sample_frames, straight_frames
 from .anatomy_panel import AnatomyPanel
+from .stake_ellipse_editor import NapariSlicePan, wheel_steps
 from .views import annotation_points, green_center_size
 
 
@@ -101,31 +102,55 @@ class Longitudinal(QWidget):
 
 class Unrolled(QWidget):
     def __init__(self, owner, root=None):
-        super().__init__(owner,Qt.Window)
+        super().__init__(owner, Qt.Window | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
         self.owner = owner
         self.root = root
-        self.half = 36
+        from .anatomy import SECTION_HALF
+        self.half = SECTION_HALF
         self.setWindowTitle("Unrolled root · control centers")
         if root is not None:
             name = next(n for n, r in zip(root_names(owner.roots, owner.junction_slot), owner.roots) if r is root)
             self.setWindowTitle(f"Validated root · {name} · anatomy")
         self.resize(700,630)
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Longitudinal view · click to select a section"))
+        strips = QWidget()
+        strip_layout = QVBoxLayout(strips)
+        strip_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(strips)
+        strip_layout.addWidget(QLabel("Longitudinal view · click to select a section"))
         self.strip = Longitudinal()
-        layout.addWidget(self.strip)
-        layout.addWidget(QLabel("Perpendicular longitudinal view · click to select a section"))
+        strip_layout.addWidget(self.strip)
+        strip_layout.addWidget(QLabel("Perpendicular longitudinal view · click to select a section"))
         self.strip_other = Longitudinal(axis=2)
-        layout.addWidget(self.strip_other)
+        strip_layout.addWidget(self.strip_other)
         self.scene = ViewerModel()
         self.canvas = QtViewer(self.scene)
         layout.addWidget(self.canvas,1)
         self.slider = QSlider(Qt.Horizontal)
-        layout.addWidget(self.slider)
+        navigation = QHBoxLayout()
+        layout.addLayout(navigation)
+        navigation.addWidget(self.slider, 1)
+        if root is not None:
+            self.show_strips = QCheckBox("Longitudinal views")
+            self.show_strips.setChecked(owner.screen().availableGeometry().height() > 900)
+            strips.setVisible(self.show_strips.isChecked())
+            self.show_strips.toggled.connect(strips.setVisible)
+            navigation.addWidget(self.show_strips)
+            self.zoom_out = QPushButton("−")
+            self.zoom_in = QPushButton("+")
+            for button, factor, label in ((self.zoom_out, .8, "Zoom out"), (self.zoom_in, 1.25, "Zoom in")):
+                button.setToolTip(label)
+                button.setAccessibleName(label)
+                button.clicked.connect(lambda _, f=factor: self.zoom_by(f))
+                navigation.addWidget(button)
+            fit = QPushButton("Fit")
+            fit.clicked.connect(lambda: self.scene.reset_view())
+            navigation.addWidget(fit)
         self.strip.picked.connect(self.slider.setValue)
         self.strip_other.picked.connect(self.slider.setValue)
         self.slider.valueChanged.connect(self.select)
         self.canvas.canvas.native.installEventFilter(self)
+        self.slice_pan = NapariSlicePan(self.canvas.canvas, self.scene)
         if root is None:
             self.scene.mouse_drag_callbacks.append(self.pick)
         self.status = QLabel()
@@ -211,13 +236,13 @@ class Unrolled(QWidget):
         self.scene.dims.set_current_step(0,index)
         hint = "click: place center" if self.root is None else "read-only"
         self.status.setText(f"Section {index+1}/{len(self.frames[0])} · {self.distance[index]:.1f} px "
-                            f"({100*self.distance[index]/self.distance[-1]:.0f}%) · scroll to browse; {hint}.")
+                            f"({100*self.distance[index]/self.distance[-1]:.0f}%) · Ctrl+wheel to browse; {hint}.")
         if self.anatomy is not None:
             active = self.anatomy_toggle.isChecked() and not self.inspect3d.isChecked()
             self.anatomy_toggle.setEnabled(not self.inspect3d.isChecked())
             self.anatomy.setVisible(active)
             if active:
-                self.status.setText(self.status.text()+"  Ctrl + scroll: zoom at pointer.")
+                self.status.setText(self.status.text()+" Wheel: zoom at pointer.")
                 self.anatomy.select(index)
             else:
                 self.anatomy.suspend()
@@ -247,25 +272,32 @@ class Unrolled(QWidget):
         self.scene.reset_view()
         self.select(self.slider.value())
 
+    def zoom_by(self, factor, target=None):
+        camera = self.scene.camera
+        old = camera.zoom
+        zoom = np.clip(old * factor, .05, 2048.)
+        if target is not None:
+            center = np.array(camera.center)
+            center[-2:] = target+(center[-2:]-target)*(old/zoom)
+            camera.center = tuple(center)
+        camera.zoom = zoom
+
     def eventFilter(self,obj,event):
-        if (event.type()==QEvent.Wheel and event.modifiers()==Qt.ControlModifier
-                and self.anatomy is not None and self.anatomy.layer is not None and event.angleDelta().y()):
+        if event.type() == QEvent.Wheel and event.modifiers() & Qt.ControlModifier:
+            steps = wheel_steps(event)
+            if steps and not self.inspect3d.isChecked():
+                self.slider.setValue(self.slider.value() + int(np.sign(steps))*max(1, round(abs(steps))))
+                return True
+        if (event.type()==QEvent.Wheel and event.modifiers()==Qt.NoModifier
+                and not self.inspect3d.isChecked()
+                and self.anatomy is not None and self.anatomy.layer is not None and wheel_steps(event)):
             canvas = self.canvas.canvas
             p = event.position()
             target = np.array(canvas._map_canvas2world((p.x(),p.y()), canvas.view)[-2:])
-            camera = self.scene.camera
-            center = np.array(camera.center)
-            zoom = np.clip(camera.zoom * 1.25**(event.angleDelta().y()/120), .05, 2048.)
-            center[-2:] = target+(center[-2:]-target)*(camera.zoom/zoom)
-            camera.zoom = zoom
-            camera.center = tuple(center)
+            self.zoom_by(1.25**wheel_steps(event), target)
             return True
         if (event.type() in (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.MouseMove)
                 and self.anatomy is not None and self.anatomy.paint_event(event)):
-            return True
-        if (event.type()==QEvent.Wheel and not self.inspect3d.isChecked()
-                and not event.modifiers() and event.angleDelta().y()):
-            self.slider.setValue(self.slider.value()+int(np.sign(event.angleDelta().y())))
             return True
         return super().eventFilter(obj,event)
 

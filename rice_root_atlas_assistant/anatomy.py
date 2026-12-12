@@ -3,6 +3,9 @@ import numpy as np
 from scipy.ndimage import gaussian_filter1d, label, map_coordinates
 
 
+SECTION_HALF = 36
+
+
 def reference_level(volume, point):
     """Measure the median of a complete 5×5×5 cube in the original TIFF."""
     return float(np.median(reference_patch(volume, point)))
@@ -36,14 +39,16 @@ def _clusters(mask):
     return keep[regions]
 
 
-def xylem_preview(plane, valid, geometry, references):
+def xylem_preview(plane, valid, geometry, references, *, cavitated=True, iodinated=True):
     """Propose dark and bright clusters in the stele only."""
     midpoint = calibration_midpoint(references)
     water = references["water"]
     sy, sx, sr = geometry[:3]
     y, x = np.ogrid[:plane.shape[0], :plane.shape[1]]
     stele = ((y-sy)**2 + (x-sx)**2 <= sr**2) & valid & np.isfinite(plane)
-    dark = _clusters(stele & (plane <= midpoint))
+    dark = _clusters(stele & (plane <= midpoint)) if cavitated else np.zeros_like(stele)
+    if not iodinated:
+        return dark, np.zeros_like(stele), None
     bright = _clusters(stele & (plane >= water+(water-midpoint)))
     peak = float(plane[bright].max()) if bright.any() else None
     threshold = None if peak is None else .5*water + .5*peak
@@ -103,6 +108,49 @@ def _radial_edges(plane, center, outer_level=None):
 
 def propose_radii(plane, center):
     return _radial_edges(plane, center)[0]
+
+
+INNER_RADIUS_FRACTION = .87  # Provisional linear ratio, not an area fraction.
+CONTOUR_COLORS = ("#f537c8", "#46f05a", "#ffd54a")
+
+
+def inner_rim(plane, valid, geometry):
+    """Find a concentric dark-to-bright edge supported around the outer annulus."""
+    sy, sx, sr, cy, cx, outer = geometry
+    fallback = (INNER_RADIUS_FRACTION, "estimated")
+    core = sr + np.hypot(sy-cy, sx-cx)
+    radii = np.arange(max(.55*outer, core+1), outer-1, .5)
+    if len(radii) < 5:
+        return fallback
+    angles = np.arange(64)[:, None] * (2*np.pi/64)
+    image = np.where(valid, plane, np.nan).astype(float)
+
+    def sample(r):
+        return map_coordinates(image, [cy+r*np.sin(angles), cx+r*np.cos(angles)],
+                               order=1, mode="constant", cval=np.nan)
+
+    samples = sample(radii)
+    usable = np.isfinite(samples).all(axis=1)
+    samples[~usable] = 0
+    gradient = np.gradient(gaussian_filter1d(samples, 1.5, axis=1), axis=1)
+    peak = gradient.argmax(axis=1)
+    strength = gradient[np.arange(len(peak)), peak]
+    # Reject flat/ramping profiles and isolated bright cortex sectors.
+    noise = np.median(np.abs(gradient - np.median(gradient, axis=1)[:, None]), axis=1)
+    use = usable & (peak > 0) & (peak < len(radii)-1) & (strength > 3*noise) & (strength > 0)
+    if use.sum() < 32:
+        return fallback
+    candidates = radii[peak]
+    radius = np.median(candidates[use])
+    use &= np.abs(candidates-radius) <= max(1.5, outer*.06)
+    # A weak fluctuation within a solid root is not the inner edge of a bright ring.
+    width = max(1., .06*outer)
+    inside, rim, outside = sample(np.array([radius-width, min(radius+width, outer-.5),
+                                            outer+width])).T
+    use &= (rim > outside) & (rim-inside > .25*(rim-outside))
+    if use.sum() < 32 or sum(s.any() for s in np.array_split(use, 8)) < 6:
+        return fallback
+    return float(np.median(candidates[use])/outer), "detected"
 
 
 def observed_contours(plane, center, outer_level=None):

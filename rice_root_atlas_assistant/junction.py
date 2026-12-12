@@ -13,11 +13,11 @@ from .shared_model import library_folder
 from .wizard_profile import phase, timed
 
 
-GRID_UM = 100.
-PATCH = 64
+GRID_UM = 150.
+PATCH = 96
 GRID = 4
 SIGMA_UM = 2000.
-ARCH = "junction-s1-tail-heatmap-64-100um-v1"
+ARCH = "junction-s1-tail-heatmap-96-150um-v1"
 FEATURES = 123
 HEAD_SHAPES = {"hidden.weight": (32, FEATURES, 1, 1, 1), "hidden.bias": (32,),
                "out.weight": (1, 32, 3, 3, 3), "out.bias": (1,)}
@@ -158,17 +158,30 @@ def heatmap(encoder, head, inputs):
     return f.conv3d(hidden, head["out.weight"], head["out.bias"], padding=1)[:, 0].sigmoid()
 
 
-def augment_patch(patch, point, rng):
+def augment_patch(volume, origin, point, rng):
     mid = (PATCH-1)/2
     # In array (Z,Y,X) coordinates the first rotation axis is native Z.
-    matrix = Rotation.from_euler("XYZ", [rng.uniform(-180, 180), *rng.uniform(-8, 8, 2)],
-                                 degrees=True).as_matrix()
-    patch = affine_transform(patch, matrix, offset=mid-matrix@np.full(3, mid),
-                             order=1, mode="constant", cval=0.)
-    patch *= rng.uniform(.75, 1.3)
-    patch += rng.uniform(-.12, .12)
-    target = matrix.T @ (point-mid) + mid
-    return patch, target
+    rotation = Rotation.from_euler("XYZ", [rng.uniform(-180, 180), *rng.uniform(-8, 8, 2)],
+                                   degrees=True).as_matrix()
+    mirror = np.diag([1., 1., -1. if rng.random() < .5 else 1.])
+    zoom = rng.uniform(.9, 1.1)
+    matrix = rotation @ mirror / zoom
+    offset = origin + mid - matrix@np.full(3, mid)
+    gain, bias = rng.uniform(.70, 1.40), rng.uniform(-.12, .12)
+    # Sample real context beyond the nominal patch, but keep out-of-volume fill at zero.
+    patch = affine_transform(volume, matrix, offset=offset, output_shape=(PATCH,)*3,
+                             output=np.float32, order=1, mode="constant", cval=-bias/gain)
+    patch *= gain
+    patch += bias
+    target = np.linalg.solve(matrix, point-mid) + mid
+    axis = np.arange(0, PATCH, GRID)
+    coords = np.ix_(axis, axis, axis)
+    valid = np.ones((len(axis),)*3, dtype=bool)
+    for row, shift, n in zip(matrix, offset, volume.shape):
+        source = sum(a*c for a, c in zip(row, coords))+shift
+        valid &= (source >= 0) & (source <= n-1)
+    patch[::GRID, ::GRID, ::GRID][~valid] = 0.
+    return patch, target, valid
 
 
 def gaussian(point, grid_um):
@@ -191,6 +204,12 @@ def tile_origins(shape, stride=PATCH//2):
 def tile_at(volume, origin):
     tile = volume[tuple(slice(s, s+PATCH) for s in origin)]
     return np.pad(tile, [(0, PATCH-n) for n in tile.shape])
+
+
+def tile_valid(shape, origin):
+    axis = np.arange(0, PATCH, GRID)
+    z, y, x = ((coords+s < n) for coords, s, n in zip(np.ix_(axis, axis, axis), origin, shape))
+    return z & y & x
 
 
 @timed("center.tiles")
@@ -250,7 +269,7 @@ def check_model(model):
     if (not isinstance(model, dict) or model.get("architecture") != ARCH
             or model.get("encoder_sha256") != net.SHA256):
         raise ValueError("Incompatible junction model. Run Train T0 center detector "
-                         "to retrain on the 100 um grid.")
+                         "to retrain with 96³ patches on the 150 um grid.")
 
 
 def predictor(encoder, model):
@@ -277,8 +296,8 @@ def detect(volume, voxel_um, masks, noise, *, progress, check=lambda: None,
     model = json.loads(path.read_text(encoding="utf-8"))
     check_model(model)
     region, (lo, hi) = trusted_z_grid(volume.shape[0], masks, voxel_um)
-    if region.stop-region.start < PATCH:
-        raise ValueError(f"Trusted Z interval [{lo}, {hi}] is too short for junction detection.")
+    if region.stop <= region.start:
+        raise ValueError(f"Trusted Z interval [{lo}, {hi}] is empty on the junction grid.")
     with phase("center.model_load"):
         encoder, _ = net.initial_ranker()
         predict = predictor(encoder, model)

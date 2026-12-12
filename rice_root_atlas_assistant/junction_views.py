@@ -8,7 +8,7 @@ from scipy.ndimage import map_coordinates
 from .junction import JunctionHeatmap
 from .ray_pick import section_masks
 from .stake import display_block
-from .wizard_layout import PreviewLabel
+from .stake_ellipse_editor import SLICE_NAVIGATION, StakePreview
 
 
 _HEAT_STOPS = [(18, 7, 42), (90, 22, 111), (175, 47, 105),
@@ -41,44 +41,32 @@ def heatmap_slice(heatmap, axis, start, size, limits):
     return rgb
 
 
-class ScrollSlice(PreviewLabel):
+class ScrollSlice(StakePreview):
     scrolled = Signal(int)
-    zoomed = Signal(float)
     clicked = Signal(QPoint)
 
     def __init__(self):
         super().__init__()
-        self.setToolTip("Scroll to browse slices. Ctrl+scroll to zoom around the crosshair.")
-        self.wheel_delta = 0
+        self.control_scrolled.connect(self.browse)
+        self.wheel_delta = 0.
+
+    def browse(self, steps):
+        if self.wheel_delta*steps < 0:
+            self.wheel_delta = 0.
+        self.wheel_delta += steps
+        count = int(self.wheel_delta)
+        self.wheel_delta -= count
+        if count:
+            self.scrolled.emit(count)
 
     def mousePressEvent(self, event):
+        if self.start_pan(event):
+            return
         if event.button() == Qt.LeftButton:
             self.clicked.emit(event.pos())
             event.accept()
         else:
             super().mousePressEvent(event)
-
-    def wheelEvent(self, event):
-        delta = event.angleDelta().y()
-        if event.modifiers() & Qt.ControlModifier:
-            steps = delta/120 if delta else event.pixelDelta().y()/40
-            if steps:
-                self.zoomed.emit(steps)
-            event.accept()
-            return
-        if delta:
-            if self.wheel_delta*delta < 0:
-                self.wheel_delta = 0
-            self.wheel_delta += delta
-            steps = int(self.wheel_delta/120)
-            self.wheel_delta -= steps*120
-        else:
-            delta = event.pixelDelta().y()
-            steps = (delta > 0) - (delta < 0)
-        if steps:
-            self.scrolled.emit(steps)
-        event.accept()
-
 
 class JunctionSlice(QWidget):
     picked = Signal(object)
@@ -91,12 +79,14 @@ class JunctionSlice(QWidget):
         self.name, self.limits, self.masks, self.noise = name, limits, masks, noise
         self.bounds, self.boundary = bounds, boundary
         self.zoom_level = 0.
+        self.pan_offset = np.zeros(3)
         self.label = QLabel()
         self.image = ScrollSlice()
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, volume.shape[axis]-1)
         self.image.scrolled.connect(lambda steps: self.slider.setValue(self.slider.value()+steps))
         self.image.zoomed.connect(self.zoom)
+        self.image.panned.connect(lambda dy, dx: self.pan(self.image, dy, dx))
         self.image.clicked.connect(self.pick)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -109,13 +99,14 @@ class JunctionSlice(QWidget):
             self.score_image = ScrollSlice()
             self.score_image.setAccessibleName(f"{name} junction heatmap")
             self.score_image.setToolTip(
-                "Scroll to browse slices. Ctrl+scroll to zoom. Black: outside the score grid.")
+                f"{SLICE_NAVIGATION}. Black: outside the score grid.")
             self.score_image.scrolled.connect(lambda steps: self.slider.setValue(self.slider.value()+steps))
             self.score_image.zoomed.connect(self.zoom)
+            self.score_image.panned.connect(lambda dy, dx: self.pan(self.score_image, dy, dx))
             layout.addWidget(self.score_image, 1)
             self.score_image.resized.connect(self.display_score)
 
-    def pick(self, pos):
+    def native_point(self, pos):
         if not self.image_rect.contains(pos):
             return
         row = (pos.y()-self.image_rect.top())*self.plane_shape[0]//self.image_rect.height()
@@ -123,13 +114,26 @@ class JunctionSlice(QWidget):
         point = list(self.cursor)
         i, k = self.plane_axes
         point[i], point[k] = int(self.start[i])+row, int(self.start[k])+col
-        self.picked.emit(tuple(point))
+        return tuple(point)
+
+    def pick(self, pos):
+        point = self.native_point(pos)
+        if point is not None:
+            self.picked.emit(point)
 
     def zoom(self, steps):
         level = max(0., min(6., self.zoom_level+steps))
         if level != self.zoom_level:
             self.zoom_level = level
             self.render(self.cursor, self.point)
+
+    def pan(self, image, dy, dx):
+        pixmap = image.pixmap()
+        if pixmap is None or pixmap.isNull():
+            return
+        axes = list(self.plane_axes)
+        self.pan_offset[axes] -= np.array([dy, dx])*self.plane_shape/[pixmap.height(), pixmap.width()]
+        self.render(self.cursor, self.point)
 
     def render(self, cursor, point):
         self.cursor, self.point = cursor, point
@@ -146,7 +150,9 @@ class JunctionSlice(QWidget):
         extent = hi-lo
         frame = extent if self.bounds is not None else np.minimum(extent, 321)
         size = np.maximum(1, np.rint(frame*2**(-self.zoom_level/2)).astype(int))
-        start = np.clip(np.asarray(cursor)-size//2, lo, hi-size)
+        base = np.asarray(cursor)-size//2
+        start = np.clip(np.rint(base+self.pan_offset).astype(int), lo, hi-size)
+        self.pan_offset = np.clip(self.pan_offset, np.minimum(0, lo-base), np.maximum(0, hi-size-base))
         start[self.axis], size[self.axis] = index, 1
         self.start = start
         plane = display_block(self.volume, self.masks, start, start+size, noise=self.noise)
@@ -233,7 +239,7 @@ class JunctionViews(QWidget):
         reset = QPushButton("Reset slices to junction")
         reset.clicked.connect(self.reset)
         buttons.addWidget(reset)
-        if editable:
+        if editable and heatmap is not None:
             restore = QPushButton("Restore model proposal")
             restore.clicked.connect(lambda: self.pick(self.initial_point))
             buttons.addWidget(restore)
@@ -251,7 +257,7 @@ class JunctionViews(QWidget):
 
     def pick(self, point):
         self.cursor = point
-        if self.editable and point != self.point:
+        if self.editable:
             self.point = point
             self.point_changed.emit(point)
         self.render()

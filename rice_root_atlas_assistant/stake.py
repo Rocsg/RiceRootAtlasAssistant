@@ -1,8 +1,10 @@
 """Display-only stake masks, in full-resolution ZYX voxel coordinates."""
 import numpy as np
+from scipy.ndimage import distance_transform_edt
 from scipy.special import ndtri
 
 TRACK_STEP = 5
+COLOR_MARGIN_UM = 500.
 
 
 def fit(points, shape):
@@ -141,6 +143,38 @@ def track(volume, model):
     return dict(model, nodes=sorted(nodes)), notes
 
 
+def absent_at(ranges, z):
+    absent = False
+    for lo, hi in ranges:
+        absent = absent | ((z >= lo-.5) & (z < hi+.5))
+    return absent
+
+
+def update_absent_ranges(ranges, lo, hi, *, absent):
+    if not absent:
+        return [part for a, b in ranges for part in ([a, min(b, lo-1)], [max(a, hi+1), b])
+                if part[0] <= part[1]]
+    merged = []
+    for a, b in sorted([*ranges, [lo, hi]]):
+        if merged and a <= merged[-1][1]+1:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    return merged
+
+
+def absence_from_marks(nz, missing, present, fixed=()):
+    boundaries = [-1, *sorted(present), nz]
+    marked = set(missing)
+    ranges = list(fixed)
+    for lo, hi in zip(boundaries, boundaries[1:]):
+        if any(lo < z < hi for z in marked):
+            ranges = update_absent_ranges(ranges, lo+1, hi-1, absent=True)
+    for z in present:
+        ranges = update_absent_ranges(ranges, z, z, absent=False)
+    return ranges
+
+
 def inside(model, z, y, x):
     nodes = np.asarray(model["nodes"])
     cz = nodes[:,0]
@@ -165,7 +199,7 @@ def inside(model, z, y, x):
         r,s = model["radii"]
         distance = ((dy*a[0]+dx*b[0])/r)**2 + ((dy*a[1]+dx*b[1])/s)**2
     return ((z >= cz[0]) & (z <= cz[-1]) &
-            (distance <= 1))
+            (distance <= 1) & np.logical_not(absent_at(model.get("absent_z", ()), z)))
 
 
 def background_values(dtype, noise, z, y, x):
@@ -207,6 +241,37 @@ def mask_grid(out, models, zs, ys, xs, *, noise=None):
                 row, col = np.nonzero(hit)
                 cut[row, col] = background_values(out.dtype, noise, z, ys[y0+row], xs[x0+col])
     return out
+
+
+def color_mask(models, shape, voxel_um, *, margin_um=COLOR_MARGIN_UM):
+    """Atlas-only lateral dilation; never extend through an absent slice."""
+    if not np.isfinite(voxel_um) or voxel_um <= 0:
+        raise ValueError("A positive voxel size is required for stake coloring.")
+    margin = margin_um / voxel_um
+    bounds = []
+    for model in models:
+        nodes = np.asarray(model["nodes"])
+        radius = max(max(e["radii"]) for e in model.get("ellipses", [model]))
+        pad = np.array([0, radius+margin, radius+margin])
+        bounds.append((nodes.min(axis=0)-pad, nodes.max(axis=0)+pad))
+    lo = np.maximum(0, np.floor(np.min([a for a, _ in bounds], axis=0)).astype(int))
+    hi = np.minimum(shape, np.ceil(np.max([b for _, b in bounds], axis=0)).astype(int)+1)
+    if np.any(hi <= lo):
+        return None
+    # A long stack must not force its coarse Z stride onto the narrow XY contour.
+    dz = (int(hi[0]-lo[0])+511)//512
+    lateral = int(max(hi[1:]-lo[1:]))
+    step = max(1,(lateral+511)//512,min((lateral+127)//128,max(1,int(margin/4))))
+    strides = (dz,step,step)
+    axes = [np.arange(a,b,s) for a,b,s in zip(lo,hi,strides)]
+    texture = np.full(tuple(len(axis) for axis in axes), 255, dtype=np.uint8)
+    mask_grid(texture, models, *axes)
+    np.subtract(255, texture, out=texture)
+    if margin >= step:
+        for plane in texture:
+            if plane.any():
+                plane[:] = (distance_transform_edt(plane == 0) <= margin/step) * 255
+    return texture, lo, step if dz==step else strides
 
 
 def lazy_display(volume, models, *, noise=None, stones=None):

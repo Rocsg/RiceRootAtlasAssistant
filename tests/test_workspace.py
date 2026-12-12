@@ -20,6 +20,39 @@ from rice_root_atlas_assistant.workspace import Workspace
 
 
 class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.mounts = Path(tmp.name)
+        env = patch.dict("os.environ", RICE_ATLAS_DISK_ROOT=str(self.mounts))
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_read_only_disk_catalogue_refresh_and_offline(self):
+        from rice_root_atlas_assistant.disk_inventory import PROJECTS, scan_disks
+        self.app = QApplication.instance() or QApplication([])
+        disk = self.mounts / "SUNRICE_02_2TB"
+        (disk / "raw").mkdir(parents=True)
+        with patch("rice_root_atlas_assistant.disk_panel.scan_disks",
+                   side_effect=lambda root: scan_disks(root, mounted=lambda _: True)), \
+                patch.object(shared_model, "catalogue", return_value={}):
+            host = Workspace(ViewerModel())
+            self.addCleanup(host.close)
+            host.show_project_catalogue()
+            panel = host.disk_panel
+            self.assertEqual(panel.tree.topLevelItem(0).child(0).text(1), "candidate")
+            self.assertFalse((disk / PROJECTS).exists())
+            (disk / PROJECTS / "raw").mkdir(parents=True)
+            panel.findChild(QPushButton).click()
+            self.assertEqual(panel.tree.topLevelItem(0).child(0).text(1), "known")
+            disk.rename(self.mounts / "detached")
+            panel.refresh()
+            self.assertEqual(panel.tree.topLevelItem(0).text(1), "offline")
+            with patch("rice_root_atlas_assistant.disk_panel.inventory_root",
+                       return_value=self.mounts / "missing"):
+                panel.refresh()
+            self.assertIn("inventory unavailable", panel.summary.text())
+
     def test_open_project_catalogue_lists_registered_populations_and_browses_elsewhere(self):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp:
@@ -40,13 +73,14 @@ class WorkspaceTests(unittest.TestCase):
                 def button(parent, prefix):
                     return next(b for b in parent.findChildren(QPushButton) if b.text().startswith(prefix))
 
-                button(host.home, "Open a project…").click()
+                button(host.home, "Browse shared data…").click()
                 self.assertIs(host.pages.currentWidget(), host.project_catalogue)
                 self.assertFalse(button(host.registered_populations, "missing —").isEnabled())
                 for folder in (first, second):
                     button(host.registered_populations, f"{folder.name} —").click()
                     self.assertEqual(host.population, folder)
                     self.assertIs(host.pages.currentWidget(), host.dashboard)
+                    self.assertEqual(host.back.text(), "Back to data")
                     host.back.click()
                     self.assertIs(host.pages.currentWidget(), host.project_catalogue)
                     self.assertIsNone(host.dashboard)
@@ -59,6 +93,31 @@ class WorkspaceTests(unittest.TestCase):
                 host.back.click()
                 self.assertIs(host.pages.currentWidget(), host.home)
                 host.close()
+
+    def test_back_to_data_keeps_selected_volume_and_open_folder(self):
+        from qtpy.QtWidgets import QTreeWidgetItem
+        self.app = QApplication.instance() or QApplication([])
+        with patch.object(shared_model, "library_folder", return_value=self.mounts / "library"), \
+                patch.object(Assistant, "open_views"):
+            folder = self.mounts / "population"
+            create_population(folder)
+            image = folder / "test.tif"
+            tifffile.imwrite(image, np.zeros((32, 32, 32), np.uint8))
+            record = add_plant(folder, image, "plant", {})
+            host = Workspace(ViewerModel())
+            self.addCleanup(host.close)
+            host.show_project_catalogue()
+            tree = host.disk_panel.tree
+            group = QTreeWidgetItem(tree, ["Specimen"])
+            volume = QTreeWidgetItem(group, [image.name])
+            group.setExpanded(True)
+            tree.setCurrentItem(volume)
+            host.open_plant(folder / record["project"])
+            self.assertEqual(host.back.text(), "Back to data")
+            host.back.click()
+            self.assertIs(host.pages.currentWidget(), host.project_catalogue)
+            self.assertIs(tree.currentItem(), volume)
+            self.assertTrue(group.isExpanded())
 
     def test_standalone_uses_latest_shared_model_and_ignores_old_opt_out(self):
         app = QApplication.instance() or QApplication([])

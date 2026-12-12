@@ -3,17 +3,20 @@ import csv
 from pathlib import Path
 
 import numpy as np
-from qtpy.QtCore import QSize, Qt, QSaveFile, QIODevice
-from qtpy.QtGui import QIcon, QImage, QPixmap
+from qtpy.QtCore import QRect, QSize, Qt, QSaveFile, QIODevice
+from qtpy.QtGui import QFontMetrics, QIcon, QImage, QPalette, QPixmap
 from qtpy.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
     QHBoxLayout, QInputDialog, QLabel, QLineEdit, QListView, QListWidget,
     QListWidgetItem, QMessageBox, QPushButton, QStyle, QTableWidget,
-    QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget, QStyledItemDelegate, QStyleOptionViewItem,
 )
 
+from .annotation_history import COLUMNS, MODES, card_annotations
 from .population import FIELDS, add_plant, read_population, relocate_tiff, update_metadata
 from .project import MANIFEST, read_project
+from .protocols import CATALOG, protocol_entries
+from .wizard_layout import maximizable
 
 
 THUMBNAIL = Path("cache/population-xz.png")
@@ -24,11 +27,11 @@ TIFF = "TIFF (*.tif *.tiff *.TIF *.TIFF)"
 SOURCES = f"TIFF or plant project (*.tif *.tiff *.TIF *.TIFF {MANIFEST})"
 
 
-def voxel_label(sizes):
+def voxel_label(sizes, *, compact=False):
     if not sizes:
         return "Voxel: not specified"
     values = " × ".join(format(sizes[k], ".6g") if k in sizes else "?" for k in "xyz")
-    return f"Voxel X × Y × Z: {values} µm"
+    return f"{values} µm" if compact else f"Voxel X × Y × Z: {values} µm"
 
 
 def cache_thumbnail(project_folder, volume):
@@ -66,13 +69,69 @@ def _summary(folder, plant):
     try:
         state = read_project(project)
         roots = state["racines"]
-        row.update(roots=len(roots), threshold=state.get("anatomy_threshold"), sizes=state.get("voxel_size_um", {}),
+        row.update(roots=len(roots), annotations=card_annotations(state),
+                   threshold=state.get("anatomy_threshold"), sizes=state.get("voxel_size_um", {}),
                    missing=not (project / state["source"]).is_file(),
                    checks={key: sum(isinstance(review := r.get("review"), dict)
                                     and review.get(key) is True for r in roots) for key in CHECKS})
     except (ValueError, OSError) as exc:
         row["error"] = str(exc)
+    row["hr_labels"] = []
+    for role, relative in plant.get("associated", {}).items():
+        try:
+            sizes = read_project(folder / relative).get("voxel_size_um", {})
+            label = voxel_label(sizes)
+        except (ValueError, OSError) as exc:
+            label = f"Unreadable project: {exc}"
+        row["hr_labels"].append(f"{role}: {label}")
     return row
+
+
+class _CardDelegate(QStyledItemDelegate):
+    """Keep the native icon, selection and navigation; reserve a footer for history."""
+    role = Qt.UserRole + 1
+
+    def __init__(self, cards):
+        super().__init__(cards)
+        self.font = cards.font()
+        if self.font.pointSizeF() > 0:
+            self.font.setPointSizeF(max(8, self.font.pointSizeF() - 1))
+        metrics = QFontMetrics(self.font)
+        cell_width = (174 - 8) // len(COLUMNS)
+        widest = max(metrics.horizontalAdvance(s) for s in ("0000", "Man", "Anato", "T.St."))
+        if widest > cell_width:
+            self.font.setStretch(max(1, 100 * cell_width // widest))
+        self.line = metrics.height()
+        self.footer = self.line * 3 + 4
+        self.grid = QSize(174, max(178, 90 + 7 * cards.fontMetrics().height()) + self.footer)
+
+    def paint(self, painter, option, index):
+        columns = index.data(self.role)
+        if not columns:
+            return super().paint(painter, option, index)
+        body = QStyleOptionViewItem(option)
+        body.rect.adjust(0, 0, 0, -self.footer)
+        super().paint(painter, body, index)
+        painter.save()
+        r = option.rect.adjusted(2, option.rect.height() - self.footer, -2, 0)
+        selected = option.state & QStyle.State_Selected
+        painter.fillRect(r, option.palette.brush(QPalette.Highlight if selected else QPalette.AlternateBase))
+        painter.setPen(option.palette.color(QPalette.HighlightedText if selected else QPalette.Text))
+        painter.setFont(self.font)
+        for i, (short, mode, day, _) in enumerate(columns):
+            left = i * r.width() // len(columns)
+            right = (i + 1) * r.width() // len(columns)
+            for j, text in enumerate((short, mode, day)):
+                cell = QRect(r.x() + left, r.y() + 2 + j * self.line, right - left, self.line)
+                painter.drawText(cell, Qt.AlignCenter, text)
+        painter.restore()
+
+
+class _SpecimenGrid(QListWidget):
+    def sizeHint(self):
+        size = super().sizeHint()
+        size.setHeight(max((3 * size.height() + 1) // 2, self.minimumHeight()))
+        return size
 
 
 def _button(layout, label, action):
@@ -82,11 +141,29 @@ def _button(layout, label, action):
     return button
 
 
+class _ProtocolDelegate(QStyledItemDelegate):
+    def createEditor(self, parent, option, index):
+        editor = QComboBox(parent)
+        editor.setEditable(True)
+        editor.addItems(CATALOG.keys())
+        for i, entry in enumerate(CATALOG.values()):
+            editor.setItemData(i, entry["description"], Qt.ToolTipRole)
+        return editor
+
+    def setEditorData(self, editor, index):
+        editor.setEditText(index.data(Qt.EditRole))
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText(), Qt.EditRole)
+
+
 class _Descriptors(QDialog):
     """Stage rows before importing: one stable identifier and descriptor set per source."""
 
-    def __init__(self, parent, sources=(), plant=None, *, scan=None, folder=None, destination=None):
+    def __init__(self, parent, sources=(), plant=None, *, scan=None, folder=None, destination=None,
+                 protocol=""):
         super().__init__(parent)
+        maximizable(self)
         self.setWindowTitle("Population descriptors")
         self.plant = plant
         self.scanned = scan is not None
@@ -107,12 +184,15 @@ class _Descriptors(QDialog):
         self.table = QTableWidget(0, 2 + len(self.keys))
         layout.addWidget(self.table)
         self.headers()
+        self.protocol_col = 2 + self.keys.index("protocol")
+        self.table.setItemDelegateForColumn(self.protocol_col, _ProtocolDelegate(self.table))
+        self.table.itemChanged.connect(self.protocol_tip)
         if plant:
             self.append(Path(plant["project"]), plant["id"], plant["metadata"])
         elif self.scanned:
             layout.addWidget(QLabel("Select plants to import. Projects sharing a TIFF are unchecked."))
             for entry in scan:
-                self.append(entry.source, entry.identifier, {})
+                self.append(entry.source, entry.identifier, {"protocol": protocol})
                 item = self.table.item(self.table.rowCount()-1, 0)
                 item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Unchecked if entry.conflict else Qt.Checked)
@@ -134,6 +214,13 @@ class _Descriptors(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
         self.resize(880, 300)
+
+    def protocol_tip(self, item):
+        if item.column() == self.protocol_col:
+            text = "\n\n".join(entry["description"] for entry in protocol_entries(item.text()))
+            tip = text or "Choose a protocol (e.g. TILLER-MAZE) or enter a custom label."
+            if tip != item.toolTip():
+                item.setToolTip(tip)
 
     def headers(self):
         self.table.setHorizontalHeaderLabels(["Source", "Identifiant"] +
@@ -234,14 +321,17 @@ class PopulationPanel(QWidget):
         options.addWidget(QLabel("Sort by"))
         self.sort = QComboBox()
         options.addWidget(self.sort)
-        self.cards = QListWidget()
+        self.cards = _SpecimenGrid()
         self.cards.setViewMode(QListView.IconMode)
         self.cards.setMovement(QListView.Static)
         self.cards.setResizeMode(QListView.Adjust)
         self.cards.setIconSize(QSize(136, 80))
-        self.cards.setGridSize(QSize(174, 178))
+        delegate = _CardDelegate(self.cards)
+        self.cards.setItemDelegate(delegate)
+        self.cards.setGridSize(delegate.grid)
+        self.cards.setMinimumHeight(delegate.grid.height() + 2 * self.cards.frameWidth())
         self.cards.setSelectionMode(QAbstractItemView.SingleSelection)
-        layout.addWidget(self.cards)
+        layout.addWidget(self.cards, 1)
         self.detail = QLabel()
         self.detail.setTextFormat(Qt.PlainText)
         self.detail.setWordWrap(True)
@@ -324,6 +414,7 @@ class PopulationPanel(QWidget):
             if row["error"]:
                 text.append("Unreadable project")
             else:
+                text.append(voxel_label(row["sizes"], compact=True))
                 text.extend([f"{n} root(s)", f"Path {checks['path']}/{n} · Stele {checks['stele']}/{n}",
                              f"Aerenchyma {checks['aerenchyma']}/{n}"])
                 if row["missing"]:
@@ -332,7 +423,20 @@ class PopulationPanel(QWidget):
             icon = (self.style().standardIcon(QStyle.SP_FileIcon) if pixmap.isNull() else QIcon(pixmap))
             card = QListWidgetItem(icon, "\n".join(text))
             card.setData(Qt.UserRole, plant_id)
-            card.setToolTip("\n".join(filter(None, [plant_id, descriptors, row["error"]])))
+            card.setSizeHint(self.cards.gridSize() - QSize(4, 4))
+            details = [plant_id, descriptors, row["error"]]
+            if not row["error"]:
+                details.append(voxel_label(row["sizes"]))
+            details.extend(row["hr_labels"])
+            if not row["error"]:
+                columns = row["annotations"]
+                card.setData(_CardDelegate.role, columns)
+                details.extend(f"{short} {name} : {MODES[mode]} · {day}"
+                               for short, mode, day, name in columns)
+                details.append("Date : JJMM · ? = annotation présente, mais origine ou date non enregistrée.")
+            tip = "\n".join(filter(None, details))
+            card.setToolTip(tip)
+            card.setData(Qt.AccessibleDescriptionRole, tip)
             self.cards.addItem(card)
             if previous and previous["plant"]["id"] == plant_id:
                 self.cards.setCurrentItem(card)
@@ -356,7 +460,7 @@ class PopulationPanel(QWidget):
                 text.append(voxel_label(row["sizes"]))
                 if row["threshold"] is not None:
                     text.append(f"Anatomy threshold: {row['threshold']}")
-            self.detail.setText(" · ".join(text))
+            self.detail.setText(" · ".join(text + row["hr_labels"]))
         else:
             self.detail.setText("No matching plants." if self.rows else "Empty population.")
 

@@ -205,9 +205,9 @@ def load(path, *, allow_legacy=False):
     return _validate(model,allow_legacy=allow_legacy)
 
 
-def _stage(weights, cubes, *, stride=4):
-    """First two single-head spatial-reduction blocks; no upstream code dependency."""
-    if stride not in (1, 4):
+def _stage(weights, cubes, *, stride=4, stage=1):
+    """Run one pretrained SegFormer3D encoder stage."""
+    if stage not in (1, 2, 3, 4) or (stage == 1 and stride not in (1, 4)):
         raise ValueError("Pas de l'encodeur attendu : 1 ou 4 voxels.")
     t = _torch()
     f = t.nn.functional
@@ -219,29 +219,40 @@ def _stage(weights, cubes, *, stride=4):
         return f.linear(x, *args(name))
     def tokens(x):
         return x.flatten(2).transpose(1, 2)
-    w, b = args("embed_1.patch_embeddings")
+    embed = f"embed_{stage}"
+    w, b = args(f"{embed}.patch_embeddings")
     # Replicating one normalized CT channel into all MRI channels is exactly
     # equivalent to summing the input kernels before convolution.
-    x = f.conv3d(cubes[:, None], w.sum(1, keepdim=True), b, stride=stride, padding=3)
+    if stage == 1:
+        x = f.conv3d(cubes[:, None], w.sum(1, keepdim=True), b, stride=stride, padding=3)
+    else:
+        x = f.conv3d(cubes, w, b, stride=2, padding=1)
     spatial = x.shape[-3:]
     def grid(v):
         return v.transpose(1, 2).reshape(len(cubes), -1, *spatial)
-    x = norm(tokens(x), "embed_1.norm")
+    x = norm(tokens(x), f"{embed}.norm")
+    heads = (1, 2, 5, 8)[stage-1]
+    ratio = (4, 2, 1, 1)[stage-1]
+    def split(v):
+        return v.reshape(*v.shape[:2], heads, -1).transpose(1, 2)
     for i in range(2):
-        p = f"tf_block1.{i}."
+        p = f"tf_block{stage}.{i}."
         a = norm(x, p+"norm1")
-        reduced = tokens(f.conv3d(grid(a), *args(p+"attention.sr"), stride=4))
-        kv = linear(norm(reduced, p+"attention.sr_norm"), p+"attention.key_value")
+        reduced = a
+        if ratio > 1:
+            reduced = tokens(f.conv3d(grid(a), *args(p+"attention.sr"), stride=ratio))
+            reduced = norm(reduced, p+"attention.sr_norm")
+        kv = linear(reduced, p+"attention.key_value")
         k, v = kv.chunk(2, dim=-1)
         q = linear(a, p+"attention.query")
-        a = f.scaled_dot_product_attention(q[:,None], k[:,None], v[:,None])[:,0]
+        a = f.scaled_dot_product_attention(split(q), split(k), split(v)).transpose(1, 2).reshape_as(q)
         x = x + linear(a, p+"attention.proj")
         m = grid(linear(norm(x, p+"norm2"), p+"mlp.fc1"))
-        m = f.conv3d(m, *args(p+"mlp.dwconv.dwconv"), padding=1, groups=128)
+        m = f.conv3d(m, *args(p+"mlp.dwconv.dwconv"), padding=1, groups=m.shape[1])
         bn = p+"mlp.dwconv.bn"
         m = f.batch_norm(m, weights[bn+".running_mean"], weights[bn+".running_var"], *args(bn))
         x = x + linear(f.gelu(tokens(m)), p+"mlp.fc2")
-    return grid(norm(x, "norm1"))
+    return grid(norm(x, f"norm{stage}"))
 
 
 def _frame(history, tiller=None):

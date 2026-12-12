@@ -262,7 +262,9 @@ class CenterFlow(QObject):
         layout.addLayout(row)
         row = QHBoxLayout()
         row.addWidget(owner.button("Export model…", self.export_dialog))
+        from . import admin
         self.train_button = owner.button("Retrain on validated roots", lambda: self.maybe_train(force=True))
+        self.train_button.setVisible(admin.is_admin())
         row.addWidget(self.train_button)
         layout.addLayout(row)
 
@@ -358,7 +360,8 @@ class CenterFlow(QObject):
         self.refresh()
 
     def maybe_train(self, *, force=False):
-        if self.population_mode:
+        from . import admin
+        if self.population_mode or not admin.is_admin():
             return
         w = self.owner
         if not w.roots or not w.project or self.worker is not None:

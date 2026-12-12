@@ -39,7 +39,7 @@ def crop_axes(t0, voxel_um, offsets=OFFSETS):
     return tuple(c + offsets/voxel_um for c in t0)
 
 
-def image_crop(volume, axes, step, stakes, noise, check):
+def image_crop(volume, axes, step, stakes, noise, check, *, with_background=False, with_tissue=False):
     """Same anti-aliased sampling for training and review."""
     opts = junction.sample_offsets(step)
 
@@ -66,11 +66,22 @@ def image_crop(volume, axes, step, stakes, noise, check):
     if not sample.size or (limits := np.percentile(sample, (5, 99.8)))[1] <= limits[0]:
         raise ValueError("The T0 crop has no usable image contrast.")
     low, high = limits
+    if with_tissue:
+        threshold = noise[0]+2*noise[1] if noise is not None else low+.02*(high-low)
+        tissue = valid & (image > threshold)
+    if with_background:
+        background = np.zeros_like(valid)
+        if noise is not None:
+            mean, sd = noise
+            background = (image <= mean+sd) & (ndi.maximum_filter(image, size=3) <= mean+2*sd)
+            background &= ndi.binary_erosion(valid, structure=np.ones((3, 3, 3)))
     np.subtract(image, low, out=image)
     np.divide(image, high-low, out=image)
     np.clip(image, 0, 3, out=image)
     image[~valid] = 0
-    return image, valid
+    if with_tissue:
+        return image, valid, tissue
+    return (image, valid, background) if with_background else (image, valid)
 
 
 def features(image, kind, check):
@@ -185,10 +196,10 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                 step = pitch_um/voxel_um
                 shoot = saved_shoot(state, t0, voxel_um)
                 record = junction_mask.saved_annotation(state, t0, voxel_um, shoot["z"] if shoot else None)
-                if kind == "junction_tissue":
+                if kind in ("junction_tissue", "joint_tissue"):
                     if not record or not record["manual_slices"]:
                         continue
-                elif not any((r.get("review") or {}).get("path") for r in state["racines"]):
+                if kind != "junction_tissue" and not any((r.get("review") or {}).get("path") for r in state["racines"]):
                     continue
                 source = (project/state["source"]).resolve()
                 if source in seen_sources:
@@ -201,8 +212,20 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                     volume = tifffile.imread(source, out="memmap")
                 if tuple(volume.shape) != tuple(state["shape"]):
                     raise ValueError(f"{source.name}: TIFF dimensions differ from the annotation.")
-                image, valid = image_crop(volume, scan_axes, step, state.get("tuteurs", ()),
-                                          state.get("background_noise"), check)
+                crop = image_crop(volume, scan_axes, step, state.get("tuteurs", ()),
+                                  state.get("background_noise"), check, **(
+                                      {"with_background": True} if kind == "joint_tissue" else {}))
+                if kind == "joint_tissue":
+                    from .joint_tissue import joint_labels
+                    image, valid, background = crop
+                    y = joint_labels(state, record, scan_axes, step, pitch_um, valid, background)
+                    if not (y == 1).any() or not (y == 2).any():
+                        progress(f"Skipped {project.name}: no distinct root and junction labels near T0.")
+                        continue
+                    seen_sources.add(source)
+                    yield group, image, y, y >= 0
+                    continue
+                image, valid = crop
                 if kind == "junction_tissue":
                     y, known = tissue_labels(record, scan_axes, step)
                     support = f" in {np.count_nonzero((known & valid).any(axis=(1, 2)))} labelled Z planes"
@@ -354,14 +377,29 @@ def train_and_activate(library, selected, *, kind, cancelled, progress):
 
 
 def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, kinds, *,
-            check, progress, advance):
+            check, progress, advance, keep_joint_cube=False):
     from . import t0_segmentation
 
     result = {}
     for i, kind in enumerate(kinds):
         check()
-        result[kind] = t0_segmentation.predict(volume, t0, voxel_um, stakes, noise, origin, step, size,
-                                               kind=kind, check=check, progress=progress)
+        if kind in ("joint_tissue", "joint_segformer3d"):
+            if kind == "joint_segformer3d":
+                from .joint_segformer3d import predict as joint_predict
+            else:
+                from .joint_tissue import predict as joint_predict
+            if keep_joint_cube and kind=="joint_segformer3d":
+                from . import brush_map
+                revision = brush_map.version(brush_map.JOINT)
+                result[kind],grid = joint_predict(volume,t0,voxel_um,stakes,noise,origin,step,size,
+                                                  check=check,progress=progress,with_cube=True)
+                result["_atlas_joint"] = grid,revision
+            else:
+                result[kind] = joint_predict(volume, t0, voxel_um, stakes, noise, origin, step, size,
+                                             check=check, progress=progress)
+        else:
+            result[kind] = t0_segmentation.predict(volume, t0, voxel_um, stakes, noise, origin, step, size,
+                                                   kind=kind, check=check, progress=progress)
         advance((i+1)/len(kinds))
     return result
 

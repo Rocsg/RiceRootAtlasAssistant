@@ -4,7 +4,9 @@ from vispy.scene.visuals import Line, Markers
 from qtpy.QtCore import QEvent, Qt, QTimer
 from qtpy.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel, QPushButton, QWidget
 
-from .anatomy import RootContours, calibration_midpoint, cortical_mask, section_overlay, xylem_preview
+from .anatomy import (CONTOUR_COLORS, RootContours, calibration_midpoint, cortical_mask,
+                      inner_rim, section_overlay, xylem_preview)
+from .population import iodine_protocol
 
 
 class AnatomyPanel(QWidget):
@@ -26,7 +28,7 @@ class AnatomyPanel(QWidget):
         self.edited = False
         self.dirty = False
         grid = QGridLayout(self)
-        for row, name in enumerate(("Stele", "Root")):
+        for row, name in enumerate(("Stele / endodermis", "Root")):
             grid.addWidget(QLabel(name), row, 0)
             for col, label in enumerate(("Y", "X", "Radius")):
                 field = QDoubleSpinBox()
@@ -37,6 +39,12 @@ class AnatomyPanel(QWidget):
                 self.controls.append(field)
                 field.valueChanged.connect(self.edit)
                 grid.addWidget(field, row, col+1)
+        grid.addWidget(QLabel("Inner sclerenchyma edge"), 6, 0)
+        self.inner_percent = QDoubleSpinBox()
+        self.inner_percent.setRange(.01, 99.99)
+        self.inner_percent.setSuffix("% of outer radius")
+        self.inner_percent.valueChanged.connect(self.edit_inner)
+        grid.addWidget(self.inner_percent, 6, 1, 1, 2)
         self.threshold = QDoubleSpinBox()
         self.threshold.setDecimals(4)
         self.threshold.setRange(-1e30, 1e30)
@@ -70,6 +78,16 @@ class AnatomyPanel(QWidget):
         self.review.clicked.connect(self.review_worst)
         grid.addWidget(self.review, 4, 0, 1, 5)
         self.references = editor.owner.anatomy_references
+        marked = iodine_protocol(editor.owner.project)
+        self.iodinated = QCheckBox("Detect Iodinated xylems")
+        self.cavitated = QCheckBox("Detect cavitated xylems")
+        for col, box in enumerate((self.iodinated, self.cavitated)):
+            box.setChecked(marked)
+            box.setEnabled(self.references is not None)
+            if self.references is None:
+                box.setToolTip("Requires background and water calibration references.")
+            box.toggled.connect(self.draw)
+            grid.addWidget(box, 7, col*2, 1, 2)
         if self.references is not None:
             calibration = QLabel(f"Background: {self.references['background']:g} · Water: {self.references['water']:g}")
             grid.addWidget(calibration, 5, 0, 1, 5)
@@ -102,6 +120,11 @@ class AnatomyPanel(QWidget):
     def edit(self):
         self.dirty = True
         self.edited = True
+        self.draw()
+
+    def edit_inner(self):
+        self.inner_source = "manual"
+        self.dirty = True
         self.draw()
 
     def select(self, index):
@@ -146,6 +169,15 @@ class AnatomyPanel(QWidget):
             y, x = np.mgrid[-e.half:e.half, -e.half:e.half]
             coords = center + y[..., None]*row + x[..., None]*col
             self.valid = ((coords >= 0) & (coords <= np.array(e.owner.volume.shape)-1)).all(axis=-1)
+            self.rim_geometry = None
+            if record and "inner_rim" in record:
+                self.inner_source = record["inner_rim"]["source"]
+                self.inner_percent.blockSignals(True)
+                self.inner_percent.setValue(record["inner_rim"]["percent"])
+                self.inner_percent.blockSignals(False)
+                self.rim_geometry = [f.value() for f in self.controls]
+            else:
+                self.inner_source = None
         self.draw()
 
     def review_worst(self):
@@ -229,6 +261,13 @@ class AnatomyPanel(QWidget):
         e = self.editor
         plane = e.image.data[self.index]
         geometry = [f.value() for f in self.controls]
+        if self.rim_geometry != geometry and self.inner_source != "manual":
+            fraction, self.inner_source = inner_rim(plane, self.valid, geometry)
+            self.inner_percent.blockSignals(True)
+            self.inner_percent.setValue(100*fraction)
+            self.inner_percent.blockSignals(False)
+        self.rim_geometry = geometry
+        inner_radius = geometry[5]*self.inner_percent.value()/100
         threshold = self.threshold.value()
         self.usable = cortical_mask(plane.shape, geometry)[2] & self.valid
         predicted = int(np.count_nonzero(self.usable & (plane <= threshold)))
@@ -236,12 +275,19 @@ class AnatomyPanel(QWidget):
         overlay, area, dark, reason = section_overlay(plane, self.valid, geometry, threshold,
                                                      self.labels, self.blind.isChecked())
         xylem = ""
-        if self.references is not None and not self.blind.isChecked():
-            empty, iodine, bright_threshold = xylem_preview(plane, self.valid, geometry, self.references)
-            overlay[empty] = (55, 215, 210, 170)
-            overlay[iodine] = (255, 170, 45, 185)
-            bright = f"{iodine.sum()} px (threshold ≥ {bright_threshold:.4g})" if iodine.any() else "no cluster"
-            xylem = f" · Stele: presumed void (cyan) {empty.sum()} px; presumed iodine (orange) {bright}."
+        cavitated, iodinated = self.cavitated.isChecked(), self.iodinated.isChecked()
+        if self.references is not None and not self.blind.isChecked() and (cavitated or iodinated):
+            empty, iodine, bright_threshold = xylem_preview(plane, self.valid, geometry, self.references,
+                                                            cavitated=cavitated, iodinated=iodinated)
+            details = []
+            if cavitated:
+                overlay[empty] = (55, 215, 210, 170)
+                details.append(f"presumed void (cyan) {empty.sum()} px")
+            if iodinated:
+                overlay[iodine] = (255, 170, 45, 185)
+                bright = f"{iodine.sum()} px (threshold ≥ {bright_threshold:.4g})" if iodine.any() else "no cluster"
+                details.append(f"presumed iodine (orange) {bright}")
+            xylem = " · Stele: " + "; ".join(details) + "."
         lo, hi = e.image.contrast_limits
         gray = np.clip((plane.astype(float)-lo)/max(hi-lo, 1e-12), 0, 1)*255
         alpha = overlay[..., 3:4]/255.
@@ -249,7 +295,7 @@ class AnatomyPanel(QWidget):
         if self.layer is None:
             self.layer = e.scene.add_image(rgb, rgb=True, name="Anatomie", translate=(0, plane.shape[1]+4),
                                            contrast_limits=(0, 255))
-            for color in ("#f537c8", "#46f05a"):
+            for color in CONTOUR_COLORS:
                 line = Line(parent=e.canvas.canvas.view.scene, color=color, width=1.5,
                             method="gl", connect="strip")
                 line.order = 10000
@@ -262,12 +308,13 @@ class AnatomyPanel(QWidget):
         else:
             self.layer.data = rgb
         angles = np.linspace(0, 2*np.pi, 361)
-        circles = np.reshape(geometry,(2,3))
+        circles = np.reshape([*geometry, *geometry[3:5], inner_radius], (3,3))
         self.contours = circles[:,None,:2] + circles[:,None,2:] * np.column_stack((np.sin(angles),np.cos(angles)))
         for line, points in zip(self.outlines, self.contours):
             line.set_data(pos=(points[:,::-1]+[self.layer.translate[-1],0]).astype("float32"))
         if e.isVisible():
             e.show_section_frame()
+        circles = circles[:2]  # The inner rim shares the root center.
         centers = circles[:,[1,0]] + [self.layer.translate[-1], 0]
         offsets = self.directions*circles[:,2:3]
         self.handle_xy = np.stack((centers-offsets, centers+offsets), axis=1).reshape(4,2)
@@ -278,6 +325,7 @@ class AnatomyPanel(QWidget):
         annotations = {str(v): np.flatnonzero(self.labels == v).tolist() for v in (1, 2, 3)
                        if np.any(self.labels == v)}
         self.measurement = dict(method="threshold-v1", geometry=geometry, threshold=threshold, cortex_px=area,
+                                inner_rim=dict(percent=self.inner_percent.value(), source=self.inner_source),
                                 predicted_dark_px=predicted, dark_px=None if unreadable else dark,
                                 annotations=annotations)
         previous = e.root.get("anatomy", {}).get(str(self.index))
@@ -294,6 +342,8 @@ class AnatomyPanel(QWidget):
             status = f"Previous measurement (threshold {previous['threshold']:g}) · revalidate"
         if not self.detected and not self.edited:
             reason = reason or "Contours not detected: adjust the starting circles."
+        if np.hypot(geometry[0]-geometry[3], geometry[1]-geometry[4])+geometry[2] >= inner_radius:
+            reason = reason or "The central contour must be inside the inner sclerenchyma edge."
         if reason:
             result = reason
         elif unreadable:
@@ -302,7 +352,7 @@ class AnatomyPanel(QWidget):
             result = "Annotation without displayed prediction."
         else:
             result = f"Aerenchyma / cortex: {dark}/{area} px² ({100*dark/area:.1f}%) · raw prediction: {100*predicted/area:.1f}%"
-        self.summary.setText(f"{status} · {result}{xylem}")
+        self.summary.setText(f"{status} · Inner rim (yellow): {self.inner_source} · {result}{xylem}")
         self.save.setEnabled(not reason and not saved and e.owner.anatomy_threshold is not None)
 
     def record(self):

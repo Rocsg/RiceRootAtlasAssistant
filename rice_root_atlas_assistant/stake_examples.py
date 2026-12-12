@@ -8,7 +8,7 @@ import numpy as np
 from scipy.ndimage import map_coordinates
 import tifffile
 
-from . import shared_model
+from . import shared_model, stake
 from .population import read_population, source_allowed
 from .project import read_project
 from .tiff_properties import DEFAULT_SETTINGS_UM, prepare_calibration, voxel_size_um
@@ -16,6 +16,7 @@ from .tiff_properties import DEFAULT_SETTINGS_UM, prepare_calibration, voxel_siz
 
 SIZE = 49
 GRID = (np.arange(SIZE)-(SIZE-1)/2)*3/SIZE
+DEPTH = 65
 
 
 @dataclass
@@ -30,6 +31,30 @@ class Example:
     patch: np.ndarray
     mask: np.ndarray
     valid: np.ndarray | None = None
+    context: np.ndarray | None = None
+
+
+def context_patch(plane, shape, z, center, xy_step, z_step, *, absent_z=()):
+    offsets = np.stack(np.meshgrid(GRID, GRID, indexing="ij")) * (SIZE/3)
+    offsets *= np.asarray(xy_step)[:, None, None]
+    center = np.asarray(center)[:, None, None]
+    coords = offsets + center
+    bound = np.asarray(shape[1:])[:, None, None]-1
+    coords = np.clip(np.where((coords >= 0) & (coords <= bound), coords, center-offsets), 0, bound)
+    lo = np.floor(coords.min(axis=(1, 2))).astype(int)
+    hi = np.ceil(coords.max(axis=(1, 2))).astype(int)+1
+    relative = coords-lo[:, None, None]
+    if stake.absent_at(absent_z, z):
+        raise ValueError("Cannot extract a stake patch centered on an absent slice.")
+    # Pad the context from the same visible run; do not read excluded slices.
+    lo_z = max((b+1 for _, b in absent_z if b < z), default=0)
+    hi_z = min((a-1 for a, _ in absent_z if a > z), default=shape[0]-1)
+    planes = np.clip(np.rint(z+(np.arange(DEPTH)-DEPTH//2)*z_step), lo_z, hi_z).astype(int)
+    patches = {}
+    for i in np.unique(planes):
+        image = plane(i)[lo[0]:hi[0], lo[1]:hi[1]]
+        patches[i] = map_coordinates(image, relative, order=1, output=np.float32, prefilter=False)
+    return np.stack([patches[i] for i in planes])
 
 
 def accepted(model):
@@ -46,6 +71,7 @@ def sections(model, voxel_um=1.):
     """Measured knots plus at most three interior planes per consecutive pair."""
     nodes = np.asarray(model["nodes"], dtype=float)
     ellipses = model["ellipses"]
+    absent_z = model.get("absent_z", ())
     if (len(ellipses) != len(nodes) or
             not np.array_equal(nodes[:, 0], [e["z"] for e in ellipses]) or
             not np.array_equal(nodes[:, 0], nodes[:, 0].astype(int))):
@@ -59,15 +85,29 @@ def sections(model, voxel_um=1.):
             raise ValueError("Invalid physical stake margin or radii.")
         matrices.append((axes * np.square(radii)) @ axes.T)
     for i, (z, y, x) in enumerate(nodes):
+        if stake.absent_at(absent_z, z):
+            continue
         yield int(z), np.array([y, x]), matrices[i], True
         if i+1 == len(nodes):
             continue
         end = nodes[i+1, 0]
+        if any(lo <= end and z <= hi for lo, hi in absent_z):
+            continue
         for plane in np.unique(np.rint(np.linspace(z, end, 5)).astype(int)):
             if z < plane < end:
                 w = (plane-z)/(end-z)
                 yield int(plane), (1-w)*nodes[i, 1:]+w*nodes[i+1, 1:], (
                     (1-w)*matrices[i]+w*matrices[i+1]), False
+
+
+def context_sections(entries):
+    entries = list(entries)
+    chosen = []
+    for measured, limit in ((True, 64), (False, 24)):
+        group = [entry for entry in entries if entry[-1] == measured]
+        indices = np.linspace(0, len(group)-1, min(len(group), limit)).round().astype(int)
+        chosen.extend(group[i] for i in indices)
+    return sorted(chosen, key=lambda entry: entry[0])
 
 
 def sample(image, center, matrix, spacing, *, include_valid=False):
@@ -153,7 +193,7 @@ def save_material_labels(library, changes):
     _write_json(folder/"materials.json", labels)
 
 
-def extract(library, selected, report, check):
+def extract(library, selected, report, check, *, context=False):
     examples = []
     sources = {}
     overrides = _overrides(library)
@@ -196,7 +236,10 @@ def extract(library, selected, report, check):
                 if pitch <= 0 or not np.isfinite(pitch) or min(spacing) <= 0 or not np.isfinite(spacing).all():
                     raise ValueError(f"Invalid XY sampling: {source}")
                 material = _label(overrides, _annotation_key(group, rel, state, model), model)
-                for z, center, matrix, measured in sections(model, pitch):
+                samples = sections(model, pitch)
+                if context:
+                    samples = context_sections(samples)
+                for z, center, matrix, measured in samples:
                     check()
                     plane = volume[z] if volume is not None else series.pages[z].asarray()
                     data = sample(plane, center, matrix, spacing, include_valid=True)
@@ -205,7 +248,17 @@ def extract(library, selected, report, check):
                         continue
                     patch, mask, radius, valid = data
                     partial += int(not valid.all())
-                    examples.append(Example(group, rel, i, z, measured, material, radius, patch, mask, valid))
+                    block = None
+                    if context:
+                        step_um = 3*radius/SIZE
+                        get_plane = volume.__getitem__ if volume is not None else lambda k: series.pages[k].asarray()
+                        block = context_patch(get_plane, series.shape, z, center,
+                                              step_um/np.asarray(spacing), step_um/pitch,
+                                              absent_z=model.get("absent_z", ()))
+                        if not np.isfinite(block).all():
+                            skipped += 1
+                            continue
+                    examples.append(Example(group, rel, i, z, measured, material, radius, patch, mask, valid, block))
         report(f"{group[1]} · {rel}: {len(examples)-start} patches, "
                f"{partial} with reflected edge context; {skipped} skipped (edge, flat or invalid).")
     return examples

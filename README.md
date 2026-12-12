@@ -3,55 +3,29 @@
 **Prise en main :** [tutoriel PDF](rice_root_atlas_assistant/tutopdf/tutoriel.pdf)
 et [source modifiable](rice_root_atlas_assistant/tutopdf/tutoriel.md).
 
-**Phenodrone — installation pour `xrice`** : dans un terminal du bureau `xrice`,
-depuis le dépôt public :
+**Navigation dans le code :** [carte d’ensemble et index par fonctionnalité](docs/architecture.md).
+
+**Installation locale** : dans un terminal du compte de travail, depuis le dépôt public :
 
 ```bash
 mkdir -p "$HOME/.local/opt" &&
 git clone https://github.com/Rocsg/RiceRootAtlasAssistant.git "$HOME/.local/opt/RiceRootAtlasAssistant" &&
-bash "$HOME/.local/opt/RiceRootAtlasAssistant/tools/install-phenodrone.sh"
+cd "$HOME/.local/opt/RiceRootAtlasAssistant" &&
+python3 -m venv .venv &&
+.venv/bin/python -m pip install -e '.[desktop]'
 ```
 
-Le script installe Napari et PyQt6 dans `.venv` à côté du code, sans `sudo`,
-puis crée l’entrée de menu pour ce compte uniquement. Il n’installe ni PyTorch
-ni les poids neuronaux. Depuis **Super → Rice Root Atlas Assistant**, ouvrir
-**3D driving license** pour vérifier la vue 3D, puis ajouter l’application aux favoris.
-
-**Dock invisible dans Remmina ?** Ouvrir un terminal **dans le bureau distant**
-et exécuter la commande suivante. Elle actualise l’icône, conserve les autres
-favoris et rend le dock GNOME permanent pour `xrice` (ce réglage s’applique
-aussi à son bureau local). Elle ne réinstalle pas Python.
-
-```bash
-cd ~/.local/opt/RiceRootAtlasAssistant && git pull --ff-only && bash tools/install-phenodrone.sh --dock
-```
-
-**Du laptop à Phenodrone.** Après avoir testé les changements sur le laptop,
-les committer et les pousser sur `main`. Sur Phenodrone, fermer l’application
-puis, dans le clone `xrice`, lancer `git pull --ff-only`. L’installation
-éditable (`pip install -e '.[desktop]'`) utilise directement les sources de
-ce clone : pour un changement de code Python, il suffit de rouvrir l’application.
-Si les dépendances, les métadonnées du paquet ou le lanceur changent, relancer
-aussi `bash tools/install-phenodrone.sh`.
-
-L’installateur configure un raccourci Git qui couvre les deux cas. Il est propre
-au clone de Phenodrone (aucune modification de la configuration Git globale) :
-
-```bash
-git -C ~/.local/opt/RiceRootAtlasAssistant maj
-```
-
-Le raccourci du dock reste le même et le lancement ne dépend pas d’une connexion à GitHub.
-
-Prototype Napari indépendant de `rice_atlas`. Depuis ce dossier, sur le poste de travail :
+Cette installation éditable ajoute Napari et PyQt6, sans installer les poids
+neuronaux. Depuis la racine du dépôt :
 
 ```sh
-/home/rfernandez/Dev/venvs/rice_atlas/bin/python -m rice_root_atlas_assistant
+source .venv/bin/activate
+python -m rice_root_atlas_assistant
 ```
 
-Cette commande ouvre directement le panneau, sans installation. Pour qu'il apparaisse
-aussi dans le menu **Plugins** de ce venv, installation facultative depuis ce dossier :
-`/home/rfernandez/Dev/venvs/rice_atlas/bin/python -m pip install --no-deps --no-build-isolation -e .`
+Pour mettre à jour un clone sans modifications locales, fermer l’application,
+lancer `git pull --ff-only` puis, si les dépendances changent, relancer
+`.venv/bin/python -m pip install -e '.[desktop]'`.
 
 ## Apprendre les gestes : 3D driving license
 
@@ -87,17 +61,34 @@ avant de lancer l’étape suivante.
 À la première ouverture d’une plante, répondre **Yes** pour lancer le wizard.
 **No** n’altère pas les annotations et la question ne revient pas pour ce projet.
 Le bouton doré **Plant wizard…** relance les sept étapes, même avant le
-premier talle. Il recalcule le tuteur sans proposer de garder l’ancien
-masque ; celui-ci est remplacé seulement après confirmation.
+premier talle. Si le tuteur est déjà annoté, le wizard affiche le masque
+enregistré sans relancer le modèle. **Re-run stake detector** demande une
+nouvelle proposition ; elle ne remplace le masque qu’après confirmation.
+Le même principe s'applique au fond, au centre T0, à la frontière des
+talles et au grain : l'ouverture d'une annotation compatible ne relance
+pas son calcul. Les cailloux et le masque de jonction sont également
+affichés sans lancer leurs détecteurs. Les boutons **Keep saved…** permettent
+notamment de poursuivre en conservant une annotation d'absence.
 Le wizard et l’éditeur d’ellipse s’ouvrent en grand sur l’écran de travail.
 Maximiser la fenêtre ou tirer un bord agrandit les images, y compris les
 coupes synchronisées, les cartes de scores et la vue 3D du grain.
 Les boutons en dessous lancent une seule étape : **Background**
-pour le fond, **Stake** pour le tuteur et **Center** pour
-lancer le modèle de jonction sur le masque déjà enregistré, et **Shoot**
+pour le fond, **Stake** pour le tuteur, **Center** pour
+poser ou revoir le T0, et **Shoot**
 pour reprendre l'annotation du début des talles à partir de T0. **Grain**
 ouvre directement l’éditeur 3D du grain autour de T0. **Stones** ouvre la recherche
 de cailloux ; **Junction** ouvre le masque 3D de la jonction (distinct du point T0).
+
+**Scan sans tuteur (p. ex. HOLLOW STATIC).** Ouvrir **Background** et confirmer
+le fond, puis cliquer sur **Place T0 manually…**, sous la rangée **Background / Stake / Center**.
+Ce bouton ne lance jamais le détecteur, même si le projet contient déjà un masque.
+Cliquer dans une coupe **XY, XZ ou YZ** de cette fenêtre pour placer la croix verte,
+puis cliquer sur **Save T0**. La fenêtre se ferme
+avec **T0** sélectionné. Cliquer au centre d'une racine, puis utiliser
+**Track downward** ou **Track upward**, sans passer par les autres étapes.
+Pour déplacer un T0 déjà enregistré, rouvrir **Place T0 manually…**.
+Si le détecteur de **Center** échoue, la même saisie manuelle s'ouvre.
+
 **Close** quitte
 la prévisualisation sans enregistrer la proposition.
 Si un tracé de racine est en cours, ces boutons affichent un avertissement :
@@ -141,18 +132,26 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    la plus proche, ou un contour indicatif si disponible ; à défaut, il
    propose une ellipse au centre de l'image. Sans masque automatique, il
    faut valider deux ellipses sur des coupes distinctes avant de confirmer.
-   La molette zoome ou dézoome dans l'aperçu et dans **Edit ellipse…** ;
-   **Maj + clic gauche glissé** ou **Espace + clic gauche glissé** déplace
-   le cadrage sans déplacer l'ellipse. Le curseur reste dédié au changement
-   de coupe.
+   La molette zoome dans l'aperçu et dans **Edit ellipse…** ; **Ctrl + molette**
+   change de coupe dans l'aperçu. Glisser avec la molette enfoncée ou avec
+   **Espace + clic gauche** déplace le cadrage sans modifier l'ellipse.
    **Confirm replacement stake** enregistre la proposition ; **Close** l'abandonne.
    Vérifier le contour orange, notamment près des racines et avec **Review
-   boundary / uncertain slice**. Dans **Edit ellipse…**, tirer les quatre
+   boundary / uncertain slice**. Si le contour est bon, appuyer sur **Entrée** ou cliquer sur **Slice OK**
+   pour en faire un ancrage. Dans **Edit ellipse…**, tirer les quatre
    poignées orange pour redimensionner l’ellipse, ou son centre bleu pour la
    déplacer. Les champs numériques permettent aussi de régler l’angle. Après
-   deux corrections, le wizard interpole le centre et la forme entre les
-   coupes corrigées. Les points automatiques hors de cet intervalle sont
-   conservés. Confirmer le masque pour enregistrer. Pour un tuteur tronqué par l'image, le
+   deux ancrages (validés ou corrigés), le wizard interpole le centre et la
+   forme entre eux. Les points automatiques hors de cet intervalle sont
+   conservés. Si le tuteur est réellement absent, **No stake** marque
+   la coupe courante sans dialogue. L'exclusion s'étend dans les deux sens
+   jusqu'aux coupes **Slice OK** les plus proches (qui restent incluses),
+   ou jusqu'au bord du volume en l'absence d'ancrage de ce côté.
+   Une nouvelle coupe **Slice OK** peut raccourcir la plage.
+   Ces coupes ne sont ni masquées ni utilisées à l'entraînement, même
+   comme contexte 3D. Revenir sur une coupe marquée et cliquer sur
+   **Undo No stake** retire ce repère.
+   Confirmer le masque pour enregistrer. Pour un tuteur tronqué par l'image, le
    détecteur peut privilégier un cercle de rayon nominal selon le bord visible
    et la continuité du suivi ; contrôler cette hypothèse, notamment si le diamètre diffère
    du gabarit. Sans deux ancrages distants, le détecteur sonde d'autres
@@ -160,8 +159,8 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    pour amorcer le suivi vertical dans les deux sens.
    Le suivi mesure normalement une coupe sur 50, puis interpole entre les
    contours. Les ancrages, les extrémités et les reprises après un décrochage
-   peuvent être mesurés à des positions intermédiaires ; SegFormer2D reste
-   disponible pour aider à la reprise.
+   peuvent être mesurés à des positions intermédiaires. SegFormer3D propose
+   les contours automatiquement dès cette étape si un modèle a été entraîné.
    La marge initiale vaut 5 % du rayon détecté. Ajuster la marge en µm
    et le matériau avant **Confirm stake mask**
    (ou **Confirm replacement stake**). Si le suivi s'interrompt, les limites
@@ -179,15 +178,17 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    **Draw two ellipses instead**. Si une portion fiable a été trouvée, son
    contour orange reste le seul inclus dans le masque ; le cyan n'en fait pas partie.
    Le masque ne réécrit pas le TIFF : décocher **Stake mask enabled** pour revoir
-   l’image brute.
+   l’image brute. En 3D, dans **Atlas · VTK palette**, le tuteur visible prend
+   une teinte gris cassé, du sombre au clair, sur la zone annotée. Cela ne
+   modifie ni son opacité ni son éclairage.
 3. **Centre du plateau (expérimental).** Après confirmation du tuteur, le
    wizard cherche le maximum de la carte
    de jonction racines–talles dans le volume masqué. Une croix verte bordée de
    noir indique la proposition dans les trois vues **XY, XZ et YZ**, sur les
-   coupes qui passent par le point. La molette sur chaque
-   image ou son curseur déplace le repère bleu dans les trois vues sans
-   modifier la proposition. **Ctrl + molette** zoome dans la vue survolée
-   autour du repère, sans changer de coupe ni déplacer la jonction.
+   coupes qui passent par le point. **Ctrl + molette** ou le curseur déplace
+   le repère bleu dans les trois vues sans modifier la proposition. La
+   molette seule zoome dans la vue survolée ; la molette enfoncée et glissée
+   déplace le cadrage.
    Cliquer sur une coupe aligne les trois vues sur
    le voxel choisi et corrige la proposition en mode détection.
    Après l'inférence, les coupes XY, XZ et YZ de la carte de scores
@@ -208,9 +209,128 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    le modèle. **Confirm existing root-shoot junction** réutilise cette
    annotation comme T0 : ses racines passent sous T0 sans changer de tracé.
    Les racines des autres talles gardent leur association. Ce mode temporaire
-   concerne le wizard complet ; **Center** lance le modèle.
-4. **Début des talles.** Après avoir confirmé T0, le wizard affiche
-   **Step 4 of 5: Shoot boundary**. Déplacer le plan cyan dans les
+   concerne le wizard complet. Le raccourci **Center** affiche aussi le T0
+   confirmé s'il existe ; avec un masque de tuteur, **Re-run T0 detector**
+   demande une nouvelle proposition.
+   Les fenêtres d’édition du wizard, y compris les éditeurs d’ellipse et
+   de points par talle, disposent du bouton système **Agrandir / Restaurer**.
+   Avec le réglage habituel du bureau, un double-clic sur la barre de titre
+   bascule entre les deux tailles sans valider l’annotation.
+
+4. **Début des talles.** Pour annoter une frontière qui varie selon la talle,
+   **Shoot → Paint junction / tiller tissue…** permet de marquer directement des exemples
+   de jonction (jaune) ou de talle (vert), sans maillage. Choisir le rayon
+   en voxels. **Disk** peint uniquement la coupe sous la souris ; **Ball** synchronise
+   les trois coupes uniquement au clic, qui marque une boule 3D. Le survol
+   montre le curseur dans la coupe active sans déplacer les autres vues et
+   n’écrit rien. La molette zoome uniquement la vue active ; Ctrl+molette
+   parcourt ses coupes sans recentrer le champ ni déplacer les autres vues.
+   Le clic droit gomme avec le rayon actif sans changer de classe.
+   Le dernier coup prime ; la gomme rend les voxels inconnus.
+   **Save brush annotations** enregistre ces exemples indépendamment des points
+   et des masques précédents ; **Cancel** abandonne le brouillon. Le modèle radial
+   existant ne s’entraîne pas sur ces annotations de tissu.
+
+   Une fois les deux classes peintes, lancer **Shared models → Train jonction/tiller from brush**
+   (bouton bleu en haut à droite du schéma). Ce SegFormer3D distinct utilise le cube T0
+   de 40 mm et seulement les voxels peints dans le tissu. Dans **Shoot → Generate
+   and correct tissue map…**, choisir **Generate full map**. Les trois coupes
+   montrent la prédiction légèrement lissée dans tout le tissu du cube (teintes
+   pâles) et les exemples manuels (teintes vives). La boule est sélectionnée
+   par défaut ; le rayon et le mode disque restent réglables. La gomme retire
+   l’exemple et laisse réapparaître la prédiction. **Save corrected map and
+   examples** conserve la carte et les retouches pour le prochain entraînement ;
+   la prédiction seule ne devient jamais un exemple. **Cancel** ne modifie pas
+   le projet. La carte sauvegardée colore directement la plante dans la vue 3D
+   d’ensemble, en mode **Atlas · VTK palette** : la jonction garde sa palette
+   mauve–ivoire–blanc et la talle sa palette olive–vert–bleu-vert.
+   La texture CT et son opacité restent visibles ; le grain et le tuteur
+   gardent leur priorité de coloration. Un modèle à deux classes ne distingue pas racine ou graine.
+   Dans Atlas, le gris du tuteur déborde de **500 µm** autour de son contour
+   et prime sur le grain, les cartes Joint/Shoot et leurs fondus. Le relief
+   y est éclairé sans reflets rouges ni verts. Cette priorité s’applique
+   dans les coupes XY où il est présent. C’est une marge de coloration 3D,
+   pas un agrandissement du masque d’exclusion ni des annotations.
+   Sur les longues acquisitions, la texture du tuteur garde un pas XY
+   indépendant du pas en Z pour respecter cette marge.
+   Sans carte conjointe, Shoot reste visible dans son éditeur 2D mais ne
+   recolore pas la vue Atlas : lancer **Junction → Segment root / junction / grain**.
+   Lorsque la carte du modèle conjoint est disponible, c’est elle qui délimite
+   l’ensemble jonction/talle ; Shoot ne le subdivise qu’à l’intérieur. Une
+   racine conserve sa couleur Atlas native. Au contact d’une racine, la couleur
+   jonction/talle apparaît progressivement sur environ quatre pas de grille,
+   uniquement côté jonction/talle. À la frontière interne jonction/talle,
+   les deux palettes se fondent progressivement dans le tissu connecté, sans
+   propager le vert à travers une racine ou une poche d’air. Ces fondus ne
+   changent pas les étiquettes. Après
+   activation d’un modèle conjoint ou Shoot, seule sa carte sur le spécimen
+   ouvert avec T0 est recalculée ; les coups de pinceau sauvegardés sont
+   réappliqués. Sur une autre plante, le raccourci du wizard signale une carte
+   de version ancienne à l’ouverture. La date du modèle actif apparaît au
+   survol de son bouton dans Shared models.
+
+   Pour annoter des points plutôt que des régions,
+   ouvrir **Shoot → Previous point / mesh tools… → Start manual annotation of transition points**, sélectionner ou créer
+   une talle et cliquer sur la transition dans plusieurs coupes XY natives.
+   Placer des points vers les bords et vers le centre si leurs hauteurs diffèrent.
+   **Save transition points** enregistre les groupes de points sans modifier
+   le Z global ni le masque de jonction. Ces points sont des annotations,
+   pas un masque de feuilles. Après annotation, **Shared models → Legacy: train from transition points**
+   entraîne un SegFormer3D à quatre étages préentraîné sur BraTS, avec une
+   tête dédiée à la position des transitions marquées. Pendant les trois
+   premières époques, seule cette tête est entraînée ; à la quatrième, le
+   dernier étage est dégelé avec un taux dix fois plus faible. Les trois
+   premiers restent gelés. L’entraînement dure 64 époques, avec au moins
+   trois recadrages par point d’entraînement à chaque époque : variations
+   de luminosité, miroirs et rotations par quarts de tour dans le plan
+   transversal, jamais d’inversion du sens T0 → feuille. Une pénalité de
+   courbure entre rayons voisins soutenus par du tissu décourage les
+   zigzags sans pénaliser une pente constante. Le modèle conservé est
+   celui de plus faible erreur moyenne aux points réservés, s’il y en a.
+   Comme le modèle racine/jonction/grain, le modèle foliaire lit un cube
+   CT de **40 mm de côté centré sur T0**, échantillonné à **372³** (≈ 107,5 µm
+   par voxel). Le même échantillonneur masque les tuteurs et normalise le CT ;
+   l’encodeur reçoit le cube entier réduit à 186³. Seule la géométrie est
+   commune : poids et checkpoint foliaires restent indépendants. L’ancien
+   checkpoint à petits patches est conservé ; réentraîner le modèle foliaire
+   pour utiliser le cube. La tête combine le contexte du cube avec le CT local dans
+   un repère radial orienté **de T0 vers les feuilles**. À hauteur de T0
+   ou plus bas, le rayon est horizontal et s’éloigne de l’axe de T0.
+   Le long du rayon, le score feuille est cumulatif : côté jonction avant
+   le point, cible 50 % au point annoté, côté feuille après. L’entraînement
+   pénalise directement l’écart à 50 % au clic et l’erreur de score dans
+   le tissu de part et d’autre. Le journal indique sur les clics réservés
+   l’erreur de position (µm) et l’écart absolu moyen à 50 % (points de
+   pourcentage). Le fond n’est
+   pas étiqueté feuille. L’autre bouton de **Shoot**, **Generate and edit transition points**,
+   ouvre un contexte indépendant. Choisir la talle : un clic en XY près de la
+   transition génère le maillage et ouvre directement ses trois vues.
+   Chaque inférence exporte dans `~/Data/Tests/Trash/transition-talle-…/`
+   quatre TIFF float32 alignés : CT local normalisé, cible radiale issue
+   des clics de la talle active, score feuille avant lissage et masque de
+   tissu. Faire défiler les plans va de T0 vers les feuilles, pas selon Z.
+   La cible vaut 0 côté jonction, 0,5 au clic et 1 côté feuille ; `NaN`
+   signifie **inconnu**, notamment sur une plante sans annotation.
+   Une seule passe de lissage transversal atténue les petites marches :
+   déplacement radial limité à 100 µm, sans remplir les trous du masque
+   de tissu ni déplacer un plan incliné.
+   **Open saved boundary** rouvre une frontière enregistrée sans inférence.
+   Les traits verts sont les intersections du
+   maillage avec les trois coupes XY, XZ et YZ. Cliquer **là où le trait devrait
+   passer** : les sommets du triangle touché se rapprochent ou s’éloignent de T0
+   en cinq ajustements. **Undo last correction** annule un clic. **Save annotation and tissue map**
+   enregistre le maillage et recalcule les attributions locales dans le tissu
+   couvert de cette talle (jaune : jonction ; vert : feuille). **Back / discard unsaved edits**
+   abandonne les changements non validés. Ni les points manuels, ni les autres
+   talles, ni le modèle conjoint ne sont modifiés.
+   Le clic guide la localisation ; la prévisualisation ne sauvegarde aucun
+   point et ne remplace ni le Z unique ni le masque de jonction.
+
+   Après sauvegarde au pinceau, **Continue** (ou **Close**) quitte l’étape
+   sans modifier le Z. Le bouton de sauvegarde du Z est absent de ce parcours.
+   Pour modifier explicitement une ancienne frontière à hauteur unique :
+   **Previous point / mesh tools… → Edit legacy single-Z annotation…**.
+   Déplacer le plan cyan dans les
    vues XY, XZ et YZ et choisir la première coupe à partir de laquelle les
    gaines et feuilles dominent parmi les tissus de la plante. Le fond, le
    tuteur et la présence éventuelle du grain ne déterminent pas le Z. La
@@ -362,10 +482,10 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    à **250 µm**. Baisser **Edge threshold** si le rouge ne couvre pas le bord,
    ou le monter s’il déborde sur une racine ; **100 %** ne garde que le cœur.
    Relancer **Find stones** après avoir changé **Edge threshold**. Après
-   la recherche, **Ctrl + molette** sur la coupe ou le champ **Rim margin**
-   ajuste la marge autour du cœur de **0 à 250 µm**, pour tous les candidats,
+   la recherche, le champ **Rim margin** ajuste la marge autour du cœur de
+   **0 à 250 µm**, pour tous les candidats,
    sans relancer le calcul. À **0 µm**, seul le cœur saturé reste masqué.
-   La molette seule fait défiler les coupes XY ; le **rouge à 50 %**
+   La molette zoome et **Ctrl + molette** fait défiler les coupes XY ; le **rouge à 50 %**
    se met à jour et montre tout ce qui serait masqué. Choisir un candidat
    dans la liste pour aller à sa coupe et
    décocher **Include this candidate in the mask** s’il doit rester visible.
@@ -379,7 +499,7 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    compatible existe déjà. La coupe **Shoot**, si elle est définie, reste
    un repère côté feuilles.
    Sur les coupes XY, le cyan montre le masque et la croix orange repère T0.
-   Cliquer autour de la jonction puis **Apply contour** pour remplacer une coupe,
+   Cliquer autour de la jonction, puis appuyer sur **Entrée** (ou **Apply contour**) pour appliquer le polygone à cette coupe,
    ou **Mark slice empty** pour l’exclure. À partir de deux coupes marquées,
    les coupes intermédiaires sont interpolées dès qu’un contour ou une coupe
    vide est validé. **Interpolate manual slices** permet de refaire ce calcul.
@@ -464,6 +584,55 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    par les SegFormer3D : relancer l'entraînement avec le bouton correspondant.
    Les checkpoints des axes et du tissu restent séparés.
 
+   Dans **Shared models**, les traits relient les boutons aux repères du
+   rendu CT de la plante (le tuteur n’y est pas visible). À gauche, au départ des racines, le bouton
+   **Train joint root/junction/grain** entraîne le SegFormer3D à quatre classes exclusives sur un
+   cube de 40 mm centré sur T0 (372³ voxels à 107,5 µm, champ entier au lieu de prédictions
+   indépendantes par tuiles de 10 mm). L’encodeur voit le champ entier
+   sous-échantillonné à 186³ et la sortie est affinée avec le CT à 372³.
+   Cette version nécessite de réentraîner le modèle conjoint. Les trois premières époques
+   entraînent le décodeur ; dès la quatrième, le dernier étage de l’encodeur
+   préentraîné est dégelé avec un taux dix fois plus faible. Chaque ajustement
+   dure 40 époques, avec quatre tirages augmentés par acquisition et par
+   époque ; chaque passage parcourt les acquisitions dans un ordre aléatoire.
+   La meilleure époque est choisie sur le Dice moyen racine/jonction/grain
+   à l’azimut réservé, pour pénaliser aussi les faux positifs.
+   On utilise des rotations autour de Z et un miroir en XY ; un tirage sur
+   quatre en moyenne ajoute une légère inclinaison autour de X ou Y (gaussienne
+   centrée, bornée à ±4°). À chaque
+   cube d’entraînement, le gain de luminosité suit une gaussienne centrée
+   sur 1 (écart-type 10 %, bornes ±30 %). Une fois sur deux en moyenne,
+   on applique un zoom isotrope autour de T0 (gaussienne centrée sur 1,
+   bornes ±10 %) ; indépendamment, une petite translation est tirée une
+   fois sur deux (déplacement total maximal 0,5 mm). L’azimut +90° est
+   réservé à la validation, sans inclinaison, zoom, translation ni variation
+   de luminosité. En dessous de dix plantes annotées, un seul modèle est
+   entraîné sur toutes les plantes ; aucune plante n’est tenue à l’écart.
+   À partir de dix, une plante indépendante sert aussi à l’évaluation
+   avant l’entraînement final sur toutes les plantes. Après activation, ouvrir **Junction · root /
+   junction / grain segmentation… → Segment root / junction / grain** pour
+   visualiser le résultat sans remplacer les annotations.
+
+   Pour cet entraînement, sélectionner les
+   populations contenant T377 et Specimen_01. Chaque volume utilisé doit avoir
+   une jonction annotée compatible et des axes vérifiés. Les cibles positives
+   sont les tracés vérifiés, le tissu de jonction délimité et le grain confirmé.
+   Avec un grain confirmé compatible, les voxels valides du domaine couvert par
+   les annotations de jonction et situés hors des trois tissus servent aussi
+   de négatifs, même s’ils ne sont pas sombres. En dehors de ce domaine,
+   seuls les négatifs compatibles avec le fond mesuré sont utilisés. Aucun
+   négatif n’est pris à moins de 200 µm du centre d’un voxel cible racine.
+   Une racine non tracée peut donc être comptée à tort comme fond ;
+   les conflits et les voxels sans cible sont ignorés. Les feuilles ne sont
+   pas une classe de ce modèle. Le journal affiche sur une ligne le Dice, la
+   précision et le rappel de chacune des quatre classes sur les voxels étiquetés, ainsi que la fraction
+   de jonction classée racine : toutes les quatre époques à +90° sur les plantes
+   d’entraînement et, à partir de dix plantes, sur le cube entier de la
+   plante tenue à l’écart. Dans **Junction**,
+   **Segment root / junction / grain** affiche la classe gagnante (racine magenta,
+   jonction jaune, grain vert) ; cette superposition ne modifie pas le masque.
+
+   Pour comparer les anciens détecteurs, ouvrir **Compare other models…**.
    Une fois un modèle entraîné, **Run learned detectors** dans **Junction**
    charge le masque de tissu à un seuil de 50 % si l'éditeur est vide. Le
    masque cyan est directement enregistrable avec **Save reviewed junction
@@ -558,7 +727,7 @@ Le premier entraînement doit pouvoir charger les poids MiT-B1 préentraînés
 et requiert les dépendances `.[stake-neural]`. En ligne de commande :
 
 ```sh
-/home/rfernandez/Dev/venvs/rice_atlas/bin/python -m rice_root_atlas_assistant.shoot_training /chemin/vers/population
+python -m rice_root_atlas_assistant.shoot_training /chemin/vers/population
 ```
 
 Le modèle utilise les quatre étages de MiT-B1 préentraîné, agrège leurs
@@ -637,7 +806,7 @@ suivi des racines, utiliser **Train root tracking model**.
 Alternative en ligne de commande, depuis la racine du dépôt :
 
 ```bash
-PY=/home/rfernandez/Dev/venvs/rice_atlas/bin/python
+PY=python
 $PY -m rice_root_atlas_assistant.junction_training --list
 $PY -m rice_root_atlas_assistant.junction_training
 ```
@@ -654,25 +823,29 @@ permet un essai court avec 24 patches au total par époque, à condition
 d’avoir au plus 12 acquisitions d’entraînement.
 
 L’entraînement, la validation et la détection utilisent la même grille
-**isotrope de 100 µm**, calculée à partir de la calibration du scan. Les
+**isotrope de 150 µm**, calculée à partir de la calibration du scan. Les
 voxels natifs sont masqués par blocs avant le rééchantillonnage, sans copier
 le TIFF entier. Les patches du réseau sont ensuite extraits de la grille :
-un patch de **64³** couvre **6,4 mm de côté** quelle que soit la résolution
-native. Le masque du tuteur est appliqué avant le rééchantillonnage et
-la position prédite est reconvertie en coordonnées natives pour le wizard.
-Les anciens modèles à pas de 5 voxels natifs (dont les modèles ridge) doivent
-être réentraînés via **Train T0 center detector**.
+un patch de **96³** couvre **14,4 mm de côté** quelle que soit la résolution
+native. Les zones hors champ sont complétées par du fond (zéro après
+normalisation) et exclues de la perte et de la recherche du maximum.
+La position prédite est reconvertie en coordonnées natives pour le wizard.
+Les anciens modèles, dont le modèle 64³ à 100 µm, doivent être réentraînés
+via **Train T0 center detector**.
 Le dernier bloc Transformer du premier étage préentraîné de SegFormer3D
 est ajusté avec une tête dense à deux couches : projection `1 × 1 × 1`
 des descripteurs multiscalaires et de densité vers 32 canaux, puis
 convolution `3 × 3 × 3` vers une seule heatmap. Le reste de l’encodeur reste
 figé. AdamW minimise l’erreur quadratique pondérée par rapport à la gaussienne
-cible (σ = 2 mm). Par défaut,
-par acquisition, 500 patches proches sont tirés autour de l’annotation
-(avec ou sans le centre) et 500 patches sont tirés plus loin au hasard.
-Une partie reçoit des rotations autour de Z, des inclinaisons jusqu’à 8° et des variations
-de luminosité/contraste. À l’inférence, la sortie a un pas de 4 voxels de la
-grille ; les patches espacés de 32 voxels sont fusionnés avant lissage et recherche du maximum.
+cible (σ = 2 mm). Le budget est partagé entre des patches proches
+(centre du patch à 10,8 mm ou moins de l’annotation) et des patches plus loin.
+Environ 70 % reçoivent une rotation autour de Z, des inclinaisons jusqu’à
+8°, un miroir X aléatoire, un zoom isotrope de 0,90 à 1,10 et une variation
+d’intensité (gain de 0,70 à 1,40, décalage de ±0,12). Le zoom et la
+rotation peuvent prélever du contexte autour du patch si le scan en contient.
+À l’inférence, les patches se recouvrent de 50 % au pas nominal de 48 voxels
+(7,2 mm). Leurs scores sont fusionnés sur une grille à 0,6 mm avant lissage
+et recherche du maximum.
 Quand elle est activée, la validation mesure l’erreur **en mm sur toute la
 zone masquée autorisée** de la plante exclue (`--seed` contrôle le tirage).
 Une seule plante de validation ne suffit pas à estimer la précision générale.
@@ -691,25 +864,30 @@ de 2 à 40 mm depuis deux ellipses de référence. Le score compare aux
 ellipses enregistrées dans la fenêtre XY de recherche ; ce n’est pas une
 mesure directe des racines masquées. Aucun modèle ni projet n’est modifié.
 
-**Entraîner ou réentraîner le tuteur.** Depuis **Modèle partagé…**, cliquer
-sur **Train stake model** : le bouton lance directement SegFormer2D et
-active le nouveau modèle si l'entraînement réussit. Il utilise les
-annotations acceptées des populations cochées (jusqu'à 2 048 coupes par
-plante), avec validation sur des plantes distinctes. Le décodeur et sa tête
-à deux convolutions sont entraînés d'abord ; le dernier bloc de l'encodeur
-est ensuite dégelé avec un taux
-d'apprentissage dix fois plus faible. À chaque époque, le panneau et
-TensorBoard affichent la perte de validation et le Dice sur les patches
-réservés, non augmentés. Ce Dice ne mesure pas la détection dans le volume
-entier. Installer l'option `.[stake-neural]` pour ce bouton.
+**Entraîner le tuteur.** Dans **Modèle partagé…**, choisir **Train stake
+SegFormer3D**. Le modèle apprend à segmenter la coupe centrale à partir d’un
+bloc de **65 × 49 × 49** voxels rééchantillonné autour d’une ellipse. Il
+utilise les quatre étages de l’encodeur BraTS local, une fusion 3D et un
+raffinement XY. Les trois premières époques entraînent le décodeur seul ;
+le quatrième étage de l’encodeur est ensuite dégelé avec un taux dix fois
+plus faible. Le Dice de validation est mesuré sur des ellipses annotées de
+plantes réservées, pas sur le volume entier. Par tuteur annoté, l'extraction
+retient jusqu'à 64 coupes mesurées et 24 interpolées. L'entraînement dure
+24 époques et tire avec remise de 32 à 512 patches par époque. Les
+augmentations appliquent les mêmes rotations, miroirs, translations et
+zooms XY au bloc et aux annotations. Le gamma, le contraste, la luminosité
+et le bruit ne changent que l'image.
 
-**Stake** garde ses gabarits et le suivi géométrique. Si celui-ci
-décroche, SegFormer2D peut retrouver le contour dans une fenêtre centrée
-sur la trajectoire prévue. La reprise
-doit encore être confirmée sur deux coupes et le masque n'est enregistré
-qu'après confirmation dans le wizard. Si le résultat assisté perd une partie
-de la couverture déjà obtenue par le suivi géométrique, la proposition
-géométrique est conservée.
+Dans le wizard **Stake**, SegFormer3D démarre automatiquement en l’absence
+de masque enregistré, sinon seulement sur demande. Il raffine
+les ancrages proposés par les gabarits et propose les contours sur la
+trajectoire ; les contrôles et le suivi géométriques restent actifs. Dans
+le wizard, le centre XY automatique est régularisé pour favoriser des
+tronçons quasi rectilignes et limiter les variations de pente, à une
+échelle de courbure de 150 mm. Cela ne change ni les rayons des ellipses,
+ni les limites de la couverture, ni les ancrages posés avec **Slice OK**.
+Le wizard indique combien de contours 3D ont été retenus. Si aucun modèle
+3D n'a encore été entraîné, il indique que la proposition est géométrique.
 
 Les exemples proviennent des TIFF bruts, pas des vues masquées. En cas
 d'annulation ou d'erreur, le modèle actif reste inchangé.
@@ -824,8 +1002,77 @@ actualise son emplacement. Si elle est hors ligne, sa dernière contribution ter
 reste utilisable. Les versions antérieures sont conservées dans la bibliothèque,
 mais le suivi utilise toujours la dernière version terminée.
 
-À l’accueil, **Open a project…** affiche les populations inscrites dans le
-catalogue d’entraînement partagé. Cliquer sur une population ouvre sa mosaïque ;
+À l’accueil, **Browse shared data…** inventorie en lecture seule les disques SUNRICE
+déjà montés par le système sous `/srv/rice-atlas` (noms acceptés :
+`SUNRICE_XX_2TB`, `SUNRICE_XX_4TB`, `SUNRICE_XX_20TB`, avec exactement deux
+chiffres pour `XX` ; surcharge :
+`RICE_ATLAS_DISK_ROOT`, dossier **parent** des points de montage).
+**Refresh SUNRICE inventory** refait cette comparaison sans parcourir les images.
+Un dossier brut à la racine n’est une campagne connue que si un dossier de même
+nom existe dans `ProjDirAtlasAssistant`. Sans correspondance il est affiché comme
+candidat, sans création automatique ; dans le sens inverse, le brut est indiqué
+indisponible. Les populations sont listées d’après
+`ProjDirAtlasAssistant/<campagne>/populations/<id>/population.json`.
+La consultation ne monte pas de disque et ne modifie aucun manifeste. Si
+`/srv/rice-atlas` est absent, RRAA regarde sous `/srv/rice-data`.
+Pour inventorier un disque, sélectionner sa ligne puis **Add / update selected
+disk…** (administrateur). Les campagnes apparaissent immédiatement ; le scan
+lit les en-têtes en arrière-plan et publie l’index relatif de chaque campagne
+sous `ProjDirAtlasAssistant`. Seul le disque courant est déplié au départ.
+Cliquer sur une campagne ou un dossier affiche la mosaïque de tous les volumes
+de cette branche, sous-dossiers inclus. Les flèches déplient l’arbre indépendamment
+de la sélection. Double-cliquer sur une carte pour ouvrir le volume ; sa vignette
+est calculée à la première ouverture et réutilisée ensuite sans relire le TIFF.
+Le premier accès à un volume neuf crée son projet sous
+la campagne, jamais à côté du TIFF.
+
+Une population v2 copiée directement sous `ProjDirAtlasAssistant/<ancien nom>`
+est comparée aux campagnes par chemins relatifs **et** dimensions des piles.
+Une seule campagne doit correspondre à toute la population. Les sauvegardes
+cachées ne sont pas candidates. **Attach existing population…** affiche les
+correspondances avant validation ; fermer d’abord la population dans les autres
+sessions. Les manifestes originaux sont sauvegardés dans `.before-disk-attachment-*`,
+puis les chemins sont corrigés **sur place**, sans dupliquer les images ni les
+annotations. Un disque disparu reste indiqué hors ligne pendant la session.
+
+**Administrator actions…** à l’accueil donne accès à **Train shared models…**
+et **Edit vocabulary…**. Le rôle dans l’application dépend du compte UNIX
+effectif et du nom court de la machine. Dans une installation éditable, le
+mainteneur peut créer `.rraa-admin.json` à la racine du clone, avec par exemple
+`{"lab-pc": "alice"}` (nom court en minuscules). Ce fichier local est ignoré
+par Git ; réserver son écriture et celle du clone au mainteneur. Sans fichier
+valide, aucun rôle administrateur n’est accordé.
+Les autres utilisateurs peuvent annoter et utiliser les
+modèles existants ; les raccourcis d’entraînement de l’interface sont réservés
+à l’administrateur. Ces contrôles ne remplacent pas les permissions UNIX.
+
+Dans l’éditeur, **Review suggested terms…** lit à la demande les journaux
+du projet ou de la campagne sélectionnée sous `ProjDirAtlasAssistant`. Les
+propositions sont classées par nombre d’observations distinctes, avec un
+exemple de contexte. Choisir un terme pour préparer une entrée ou un alias ;
+seul **Save vocabulary** publie les modifications, sans modifier les notes.
+
+**Alimenter le vocabulaire.** Depuis la racine du dépôt avec l’environnement
+Python du projet, lancer `python -m rice_root_atlas_assistant.vocabulary_editor`.
+Cet outil de maintenance n’ouvre ni image ni catalogue. **Add entry** ajoute
+une ligne : terme anglais de référence (ou terme original si inconnu), type,
+valeur `None` ou `Integer`, alias séparés par des points-virgules. Exemple :
+`{n} leaves` / `Stage` / `Integer` / `{n} feuilles`. **Preview match** permet
+de tester `5 FEUILLES` avant **Save vocabulary**. Seul le fichier source
+[vocabulary.json](rice_root_atlas_assistant/vocabulary.json) est mis à jour ;
+le relire dans Git, le committer puis le distribuer avec l’application.
+Réserver l’écriture du dépôt de référence au mainteneur ; les utilisateurs
+n’ont besoin que de la lecture du vocabulaire installé.
+
+Dans une plante ouverte, **Log → Add observation…** enregistre le texte original,
+la clé canonique si reconnue, le voxel XYZ (indices à partir de zéro) et la
+caméra 3D (angles napari, centre et zoom ; `null` si aucune caméra 3D).
+Une phrase non reconnue reste entière, sans traduction mot à mot. Chaque
+validation produit un événement horodaté distinct sous `journal/` dans le
+dossier du projet, pas à côté du TIFF ni dans le vocabulaire de référence.
+
+La même page conserve la liste des populations inscrites dans le
+catalogue d’entraînement partagé. Cliquer sur l’une de ces populations ouvre sa mosaïque ;
 les populations hors ligne restent indiquées mais ne sont pas ouvrables.
 **Open another project…** permet aussi de choisir un projet ailleurs : un fichier
 de plante (`projet-racines.json`) ou de population (`population.json`).
@@ -834,6 +1081,36 @@ ou des projets plantes existants depuis la mosaïque. Un projet existant garde s
 ses mesures et son brouillon : on ne réimporte pas le TIFF comme une plante vierge.
 Les descripteurs (génotype, environnement, répétition, stade, protocole, champs libres)
 appartiennent à la fiche de la plante dans cette expérience.
+
+**Protocoles d’acquisition.** À la création depuis un dossier (y compris un
+atlas Archi/HR), **Folder protocol** propose un protocole pour toutes les
+plantes importées. Garder **Not specified (set later)** pour ne rien attribuer :
+la fiche reste modifiable depuis **Descriptors…** dans la mosaïque.
+Dans la colonne **Protocol**, double-cliquer pour
+choisir un nom. Pour une plante étudiée avec les deux protocoles, choisir `TILLER-MAZE`.
+Survoler la cellule pour lire la ou les fiches en anglais. À l’import d’un lot
+homogène, **Apply value to entire column** évite de répéter la saisie.
+Les libellés libres existants restent valides.
+
+Le [catalogue des protocoles](rice_root_atlas_assistant/protocols.json) est la
+source commune des fiches et du réglage initial des aperçus du xylème. Pour
+ajouter un protocole, copier une entrée, lui donner un nom en majuscules,
+rédiger `description` en anglais et renseigner `iodine` : `true` si de l’iode
+est utilisé, `false` sinon, `null` si l’information manque. Au prochain
+lancement, le nom sera proposé sans autre modification. Choisir `TILLER V2`
+uniquement pour la variante dynamique en développement et préciser
+`HOLLOW STATIC` ou `HOLLOW DYNAMIC` lorsque la variante est connue.
+
+Les deux imports récursifs comptent les volumes TIFF importables d’après leurs en-têtes, sans lire
+les pixels. **Review large import** apparaît dès qu’un dossier contient directement
+au moins 100 volumes ou 100 sous-dossiers, ou si le total dépasse 1 000 volumes. Les
+dossiers atteignant un seuil local sont précochés pour exclusion ; décocher pour
+les conserver, ou cocher d’autres branches. Le tableau distingue les TIFF directs
+du total de chaque branche. La sélection validée est inscrite dans le manifeste
+de la nouvelle population (`import_excluded_folders`, chemins relatifs à la
+racine des images). Les TIFF mono-coupe sont ignorés après lecture de l’en-tête ;
+ils ne comptent pour aucun seuil de volumes et ne laissent aucune entrée dans le projet, même comme ignorés. Rien n’est
+supprimé ni écrit dans les dossiers bruts.
 
 Si les acquisitions sont déjà rangées dans des sous-dossiers, choisir **Créer une
 population depuis un dossier…** et sélectionner leur dossier commun. Le scan parcourt
@@ -863,7 +1140,27 @@ Les propriétés de chaque projet importé conservent les tailles physiques conn
 (`voxel_size_um`, axes `x`, `y`, `z`). Elles proviennent des métadonnées OME-TIFF
 ou, à défaut, des résolutions TIFF pour X et Y et de l’espacement ImageJ pour Z,
 avec conversion des unités en micromètres.
-Le tableau de sélection, la fiche plante et l’export CSV exposent ces valeurs.
+Si des axes manquent, RRAA cherche le XML X-Act de la reconstruction :
+`<nom-du-TIFF-sans-extension>_unireconstruction.xml` à côté de la pile, ou dans
+`Z_Metadata` du dossier ou de son parent. `unireconstruction.xml` à côté de la
+pile est aussi reconnu si elle est le seul TIFF du dossier. RRAA utilise
+`conebeam/volume/voxelSize` (volume reconstruit, millimètres par défaut) ;
+une contradiction avec les axes déjà calibrés, un XML ambigu ou des axes
+anisotropes non identifiables laissent la calibration du TIFF inchangée.
+L’import ne réécrit pas les bruts. Pour produire une **copie** lisible dans
+Fiji/ImageJ avec ses pixels et sa calibration XYZ (sans recopier les autres
+métadonnées propriétaires), lancer dans l’environnement de RRAA :
+
+```bash
+python -m rice_root_atlas_assistant.imagej_export source.tif copie-calibree.tif
+```
+
+Choisir un nouveau chemin, de préférence hors des données brutes, avec assez
+d’espace pour la pile non compressée. Un fichier existant n’est jamais remplacé.
+Chaque vignette de la mosaïque affiche la taille de voxel X × Y × Z en µm de
+l’image principale. Le survol et la fiche de la plante précisent aussi les
+résolutions des acquisitions HR associées. Le tableau de sélection et
+l’export CSV exposent également la calibration de l’image principale.
 Une dimension sans calibration physique connue reste inconnue : Z n’est pas déduit de X.
 À l'ouverture du projet, une calibration complète et isotrope (écart relatif
 maximal de 0,1 %) initialise une seule fois la taille de voxel utilisée par le
@@ -895,12 +1192,12 @@ est refusé.
 La mosaïque peut être filtrée et triée ; la synthèse CSV contient une ligne par plante,
 même si un filtre est actif. Après la première ouverture d’une plante, sa carte affiche
 une projection XZ fixe, conservée en cache. Parcourir la mosaïque ne charge pas les TIFF.
-Ouvrir une carte charge une seule plante. **Retour à la population** sauvegarde et
+Ouvrir une carte charge une seule plante. **Back to data** sauvegarde et
 affiche la mosaïque sans fermer les fenêtres de la plante. Choisir une autre carte
 remplace la plante dans les fenêtres principale et 3D ; le déroulé de l’ancienne
 plante est fermé. **Back to plant** referme la mosaïque, tandis que **Close plant
-and return to populations** ferme la plante et revient au catalogue. Si aucune
-plante n’est ouverte, **Back to populations** ramène directement au catalogue.
+and return to data** ferme la plante et revient au catalogue. Si aucune
+plante n’est ouverte, **Back to data** ramène directement au catalogue.
 À la première ouverture,
 la fenêtre 3D s’ouvre à droite de napari avec la même taille que sa fenêtre principale.
 Ensuite, les positions et tailles des deux fenêtres sont enregistrées par projet à
@@ -935,6 +1232,21 @@ validation. Une perte de signal à l'intérieur du volume peut indiquer une poin
 sans la prouver ; les autres arrêts restent indéterminés et sans marqueur.
 Le type d'extrémité et le motif d'arrêt sont conservés par racine dans le projet
 et l'export, sans attribuer automatiquement un niveau de maturité.
+La zone des spécimens demande 50 % de hauteur en plus et réserve au moins
+une rangée de vignettes entières. Chaque vignette porte un mini-tableau de trois lignes :
+catégorie, état, date de dernière modification (**JJMM**, par exemple `0312` pour le 3 décembre).
+Les six colonnes sont **Tut.** (tuteur), **T0**, **T.St.** (TillerStart : points
+de transition par talle), **Jon.** (masque de jonction), **Rac.** (nombre de
+trajets racinaires validés) et **Anato**. Le survol donne les libellés complets.
+**Anato** affiche **X** en l’absence de mesures et de vérifications anatomiques,
+**Gen** si l’anatomie est disponible mais la revue incomplète, et **Ver** si
+stèle, contour et aérenchyme sont cochés pour toutes les racines validées.
+**Gen** = généré, **Cor** = corrigé, **Man** = manuel, **X** = absent.
+**DD** sous TillerStart signale qu’il n’existe que l’ancienne annotation globale en Z.
+**?** indique un historique inconnu ; aucune date n’est déduite de celle du fichier.
+La date de **Rac.** change à l’ajout ou à la suppression d’un trajet validé,
+pas à la modification de sa géométrie ni à la création d’un brouillon.
+
 Les compteurs de la mosaïque portent sur les
 **racines**, pas les coupes, et une racine reconstruite n’est pas automatiquement
 vérifiée. **Seuil anatomique de référence…** propose une valeur commune dans les
@@ -950,6 +1262,10 @@ lignes du journal, même si la fenêtre ne répond plus :
 ```sh
 tail -n 80 "${XDG_STATE_HOME:-$HOME/.local/state}/RiceRootAtlasAssistant/diagnostic.log"
 ```
+
+Pour une erreur `glTexSubImage2D`, le journal conserve la première trace et
+regroupe ses répétitions pour ne pas effacer l’action précédente. Le visuel
+au moment du transfert n’est pas nécessairement celui qui a créé la texture.
 
 Après une validation, chercher `Validation GL` : le journal distingue le changement
 de couche, la synchronisation 3D, la sauvegarde et les tâches de fond. L’adresse
@@ -973,7 +1289,7 @@ Le panneau regroupe les commandes liées sur deux colonnes. Sur un petit écran,
 utiliser la barre de défilement verticale du panneau pour atteindre le journal.
 
 1. Ouvrir une pile TIFF en niveaux de gris (Z, Y, X ; voxels supposés isotropes).
-   Choisir ou créer ensuite **un dossier projet**. Le TIFF reste à son emplacement : seul son chemin est enregistré. Autre possibilité : **Projet de test** ouvre directement le projet existant `/home/rfernandez/Data/Tests/Test/`, avec ses annotations et sa sauvegarde automatique habituelle.
+   Choisir ou créer ensuite **un dossier projet**. Le TIFF reste à son emplacement : seul son chemin est enregistré. Autre possibilité : **Projet de test** ouvre directement le projet existant `~/Data/Tests/Test/`, avec ses annotations et sa sauvegarde automatique habituelle.
    Une fenêtre complémentaire s’ouvre au chargement :
    - Les coupes **XZ** et **YZ** montrent le voisinage du dernier clic en résolution originale (jusqu’à 161 × 161 voxels). Elles suivent aussi le curseur Z de la vue XY. Cliquer dans une coupe orthogonale déplace la croix cyan dans les autres vues **sans ajouter de point d’annotation**.
    - La **vue 3D** s’ouvre en mode **Atlas · palette VTK** (violet, mauve, ocre jaune, gris chaud, puis blanc). Le fond reste transparent jusqu’à 30/255 ; le **niveau du blanc** vaut 140 par défaut. L’augmenter évite de blanchir les tissus denses ; le ramener à 80 rétablit la plage d’intensités VTK d’origine, sans changer les teintes. Pour les TIFF autres que 8 bits, les valeurs sont relatives aux limites de contraste. Le curseur d’opacité agit sur la plante sans atténuer les chemins. Le menu conserve **Volume · ambre et violet**, **Surface éclairée** et **Projection maximale**. Glisser pour tourner et utiliser la molette pour zoomer. L’aperçu est réduit par moyenne locale centrée de 3 × 3 × 3 voxels puis affiché avec interpolation trilinéaire. Seul l’aperçu est filtré ; le suivi et les exports utilisent les données originales.
@@ -1160,21 +1476,43 @@ Le trajet vert devient candidat au prochain entraînement partagé, même si
 **Avant validation : corriger dans la racine déroulée.** Double-cliquer sur le
 trajet proposé en 3D. Après validation, le même double-clic ouvre le déroulé sans permettre de modifier le trajet.
 La fenêtre d’anatomie prend à sa création la taille de la fenêtre principale Napari et reste redimensionnable.
+Sur un écran de hauteur disponible ≤ 900 pixels logiques, les deux bandes longitudinales
+sont masquées à l’ouverture pour laisser la place aux coupes. **Longitudinal views** les
+rétablit. **−** et **+** règlent le zoom sans molette ; **Fit** recadre les vues.
+Cela ne change ni les pixels mesurés ni le champ du réseau de suivi.
 Le volet **Anatomie** est alors affiché par défaut : à gauche la coupe brute, à droite la même coupe avec la
-racine en vert, la stèle en magenta et les pixels sombres du cortex en bleu. Le curseur, la molette et la bande
+limite externe de la racine en vert, le bord interne de l’anneau de sclérenchyme en jaune,
+le contour central (stèle, avec l’endoderme si les deux ne se distinguent pas) en magenta
+et les pixels sombres du cortex en bleu. Le curseur, Ctrl + molette et la bande
 longitudinale pilotent les deux images et le cadre blanc en 3D. Décocher **Anatomie** pour replier le volet ;
 l’inspection du volume déroulé en 3D le masque temporairement.
-En mode Anatomie, **Ctrl + molette** zoome sur le pointeur sans changer de coupe ; la molette seule
-parcourt toujours la racine. Les deux cercles gardent un trait fin à l’écran : le milieu du trait
+Dans la vue anatomique et pendant la confirmation de trajet, la molette zoome
+et **Ctrl + molette** change de coupe. Glisser avec la molette enfoncée ou avec
+**Espace + clic gauche** déplace le cadrage sans poser de point ni peindre.
+Les coupes latérales XZ/YZ suivent les mêmes gestes.
+En mode Anatomie, le zoom se fait autour du pointeur. Les trois cercles gardent
+un trait fin à l’écran : le milieu du trait
 indique le rayon utilisé pour la mesure, sans marge ajoutée au contour externe.
 En mode **Naviguer**, saisir l’une des deux poignées opposées du cercle vert (racine) ou rose (stèle)
 et la glisser jusqu’au bord voulu. L’autre poignée reste fixe : le centre, le rayon et la mesure se
 mettent à jour ensemble. Les poignées se masquent quand on choisit un pinceau.
+Le cercle jaune partage le centre du vert. Si la transition du cortex sombre vers
+l’anneau clair est visible sur suffisamment de rayons, son rayon est indiqué comme
+**detected** ; sinon il est **estimated** à 87 % du rayon externe (donc du périmètre,
+pas de la surface). C’est une valeur de départ à valider sur coupes annotées.
+Le champ **Inner sclerenchyma edge** permet de corriger ce pourcentage pour la coupe ;
+la sauvegarde conserve le pourcentage et son origine. Les anciennes mesures restent
+inchangées tant que la coupe n’est pas réenregistrée.
 Les références fond et eau enregistrées avec la première talle sont communes à toutes les racines du
 spécimen. Leur moyenne fixe le **seuil sombre** et guide le contour externe : le logiciel
 cherche le passage sous ce seuil le long des rayons et revient à la détection par gradients si le passage
 n’est pas assez net. Les cercles peuvent toujours être ajustés à la main.
-Dans la stèle, les amas d’au moins trois pixels sous le seuil fond–eau sont affichés en cyan (vides présumés).
+Dans la stèle, **Detect Iodinated xylems** (orange) et **Detect cavitated xylems** (cyan)
+pilotent deux aperçus indépendants. À l’ouverture, ils sont cochés uniquement si le champ
+**Protocol** contient un protocole avec iode selon le catalogue (sans distinction
+de casse) : `TILLER-MAZE` les active, `MAZE` seul ne les active pas.
+Les deux nécessitent les références fond et eau ; **Masquer la prédiction** masque aussi ces aperçus.
+La détection des cavitations affiche en cyan les amas d’au moins trois pixels sous le seuil fond–eau (vides présumés).
 Pour l’iode présumé (orange), un premier filtre cherche des amas au-dessus de l’eau avec un écart au moins
 égal au demi-contraste fond–eau. Si un amas est présent, le seuil final est à mi-chemin entre l’eau et le
 maximum de ces amas. Cet aperçu ne contribue ni au ratio d’aérenchyme ni aux mesures enregistrées.
@@ -1198,10 +1536,35 @@ Ces propositions ne valident pas les coupes voisines. Le ratio est recalculé su
 ni le pourcentage ni les coups de pinceau ne sont propagés.
 Le pourcentage utilise le cortex entier (disque externe moins stèle). Les propositions ne sont pas enregistrées :
 seule la validation explicite sauvegarde la géométrie, le seuil et les deux surfaces dans le projet.
+
+**Export pour Fiji.** Dans la vue principale de la plante, **Export verified paths to Fiji…**
+exporte uniquement les trajets cochés **Path checked**, dans l’ordre de la liste.
+Le sélecteur propose le dossier du projet ; choisir un autre emplacement est possible.
+Chaque export crée un nouveau sous-dossier sans écraser les précédents. Il contient
+deux piles TIFF ImageJ non compressées et superposables : `unrolled.tif` (intensités)
+et `anatomy.tif` (classes). Chaque racine occupe une tuile de 72 × 72 pixels,
+les tuiles se succèdent le long de X. **Image › Show Info** indique leur ordre.
+Z suit le trajet à pas physique constant, avec la pointe du trajet en première coupe
+pour **HOLLOW STATIC**, le côté talle sinon. Les racines plus courtes sont complétées
+par des zéros. Les pas X, Y, Z sont ceux du TIFF source ; en l’absence de calibration,
+les distances restent en pixels, sans inventer de taille physique.
+
+La carte est calculée pour **chaque trajet vérifié**, même sans anatomie sauvegardée.
+Elle reprend les contours, seuils et retouches enregistrés là où ils existent et
+utilise les propositions automatiques ailleurs ; ce n’est donc pas une carte entièrement
+validée à la main. Sans seuil verrouillé, le logiciel demande un seuil pour cet export uniquement.
+Si aucun contour n’a pu être détecté ni ancré sur toute une racine, son déroulé brut
+est conservé mais sa carte reste à zéro plutôt que d’inventer des tissus.
+La LUT **Fire** est réglée sur **0–5** : **0** fond, remplissage ou pixel illisible ;
+**1** aérenchyme ; **2** contour central (stèle avec endoderme si non séparables) ;
+**3** endoderme seul (réservé, non attribué sans contour distinct) ; **4** tissu de
+l’anneau périphérique ; **5** autres tissus corticaux, dont les ponts. Les aperçus du
+xylème ne changent pas ces classes.
+
 Une coupe tronquée n’est pas mesurable. Une modification du trajet par recalcul de spline invalide les anciennes
 mesures de ce trajet ; elles restent dans la sauvegarde automatique précédant le recalcul.
 Dans la vue 3D de la plante, un carré blanc de 2 pixels délimite la coupe transversale affichée.
-En mode Anatomie, le cercle rose de la stèle et le cercle vert de la racine apparaissent dans ce même
+En mode Anatomie, les trois cercles anatomiques apparaissent dans ce même
 plan, avec leurs centres et rayons actuels ; déplacer une poignée actualise aussi le contour en 3D.
 Le cadre reste visible si on replie Anatomie :
 il suit la section et son orientation le long de la racine, puis disparaît à la fermeture du déroulé. Cliquer sur la vue
@@ -1274,7 +1637,10 @@ de trajet** (ou la partie déjà parcourue si elle est plus courte). Les deux ax
 de la coupe sont transportés depuis le départ, sans choisir de nouveau un « haut »
 à chaque pas. Le modèle partagé 64 × 64 utilise trois patches orientés
 **33 × 64 × 64**, à un pas physique de **17 µm** selon la calibration du projet,
-centrés à −85, 0 et +85 µm le long de la tangente. L’extraction filtre le TIFF
+centrés à −85, 0 et +85 µm le long de la tangente. Chaque patch couvre donc
+environ **1,09 × 1,09 mm en coupe** et **0,56 mm le long du trajet**. Les trois
+patches se recouvrent : ils étendent le champ longitudinal à **0,73 mm**,
+sans élargir le champ transversal. L’extraction filtre le TIFF
 avant sous-échantillonnage si nécessaire. Le réseau classe toujours les mêmes
 13 × 13 positions candidates, espacées d’un voxel du TIFF. Les anciens checkpoints
 conservent leur prétraitement, avec trois cubes 33³ au pas natif et, selon la

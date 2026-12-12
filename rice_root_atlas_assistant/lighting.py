@@ -1,5 +1,6 @@
 """Camera-relative lighting for the companion volume and its annotations."""
 from types import MethodType
+import numpy as np
 
 from vispy.visuals.markers import MarkersVisual, _SPHERICAL_LIGHTING
 from vispy.visuals.shaders import Function
@@ -73,7 +74,7 @@ def _mask_region(mask, scale):
         float mask_contains(vec3 loc, vec3 shape) {{
             vec3 native = (loc * shape - vec3(0.5)) * {vec(scale[::-1])};
             vec3 size = {vec(texture.shape[:3][::-1])};
-            vec3 uvw = ((native - {vec(origin[::-1])}) / {float(step):.9f} + vec3(0.5)) / size;
+            vec3 uvw = ((native - {vec(origin[::-1])}) / {vec(np.broadcast_to(step,(3,))[::-1])} + vec3(0.5)) / size;
             if (any(lessThan(uvw, vec3(0.0))) || any(greaterThanEqual(uvw, vec3(1.0)))) return 0.0;
             return texture3D($mask, uvw).r;
         }}
@@ -82,7 +83,14 @@ def _mask_region(mask, scale):
     return region
 
 
-def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None, scale=(1, 1, 1)):
+_JUNCTION_RGB = """mix(mix(vec3(0.61, 0.43, 0.59), vec3(0.95, 0.92, 0.80),
+    smoothstep(0.03, 0.36, color.a)), vec3(0.99, 0.99, 0.98), smoothstep(0.36, 0.82, color.a))"""
+_TILLER_RGB = """mix(mix(vec3(0.57, 0.53, 0.08), vec3(0.23, 0.64, 0.17),
+    smoothstep(0.08, 0.55, color.a)), vec3(0.07, 0.45, 0.59), smoothstep(0.55, 0.95, color.a))"""
+
+
+def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None, stake=None, brush=None,
+                     brush_fade=None, transition=None, scale=(1, 1, 1)):
     # Keep the library's ray casting / first-hit refinement and depth output.
     methods = (node._rendering_methods if methods is None else methods).copy()
     for mode, sample in (("iso", "iloc"), ("translucent", "loc")):
@@ -98,10 +106,21 @@ def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None
                         if s in loop), None)
             output = None
             new = old
+            if brush is not None and new is not None:
+                new += "\nvec3 originalAtlasRGB = color.rgb;"
         if old is None or old not in loop or new is None:
             raise RuntimeError(f"VisPy shader is incompatible with {mode} lighting.")
         if output:
             loop = loop.replace(output, "gl_FragColor = color;")
+        if mode == "translucent" and stake is not None:
+            new += """
+                bool onStake = color.a > 0.0 && $stake_contains(loc, u_shape) > 0.5;
+                if (onStake) {
+                    vec3 darkGray = vec3(0.25, 0.24, 0.22);
+                    vec3 lightGray = vec3(0.86, 0.85, 0.81);
+                    color.rgb = mix(darkGray, lightGray, smoothstep(0.0, 0.9, color.a));
+                } else {
+            """
         if mode == "translucent" and grain is not None:
             new += """
                 if (color.a > 0.0 && $grain_contains(loc, u_shape) > 0.5) {
@@ -110,7 +129,7 @@ def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None
                     color.rgb = mix(brown, yellow, smoothstep(0.10, 0.90, color.a));
                 }
             """
-        if mode == "translucent" and (zone is not None or junction is not None):
+        if mode == "translucent" and (zone is not None or junction is not None or brush is not None):
             if grain is not None:
                 new += "else"
             new += " {"
@@ -120,15 +139,11 @@ def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None
                     float junctionRamp = clamp($junction_contains(loc, u_shape), 0.0, 1.0);
                     float junctionBlend = mix(junctionRamp, smoothstep(0.0, 1.0, junctionRamp), 0.5);
                     if (junctionBlend > 0.0) {
-                        vec3 mauve = vec3(0.61, 0.43, 0.59);
-                        vec3 ivory = vec3(0.95, 0.92, 0.80);
-                        vec3 white = vec3(0.99, 0.99, 0.98);
-                        vec3 junctionColor = mix(mauve, ivory, smoothstep(0.03, 0.36, color.a));
-                        junctionColor = mix(junctionColor, white, smoothstep(0.36, 0.82, color.a));
+                        vec3 junctionColor = %s;
                         color.rgb = mix(color.rgb, junctionColor, junctionBlend);
                     }
                 }
-            """
+            """ % _JUNCTION_RGB
         if mode == "translucent" and zone is not None:
             point, direction, blend_width = zone
             vec = lambda values: "vec3(" + ",".join(f"{float(v):.9f}" for v in values) + ")"
@@ -137,22 +152,43 @@ def install_lighting(node, *, methods=None, zone=None, grain=None, junction=None
                                           - {vec(point[::-1])}, {vec(direction[::-1])});
                 float shootBlend = smoothstep(-{blend_width:.9f}, 0.0, shootDistance);
                 if (shootBlend > 0.0 && color.a > 0.0) {{
-                    vec3 olive = vec3(0.57, 0.53, 0.08);
-                    vec3 leaf = vec3(0.23, 0.64, 0.17);
-                    vec3 teal = vec3(0.07, 0.45, 0.59);
-                    vec3 shootColor = mix(olive, leaf, smoothstep(0.08, 0.55, color.a));
-                    shootColor = mix(shootColor, teal, smoothstep(0.55, 0.95, color.a));
+                    vec3 shootColor = {_TILLER_RGB};
                     color.rgb = mix(color.rgb, shootColor, shootBlend);
                 }}
             """
-        if mode == "translucent" and (zone is not None or junction is not None):
+        if mode == "translucent" and brush is not None:
+            new += """
+                float tissueClass = $brush_contains(loc, u_shape) * 255.0;
+                if (color.a > 0.0 && tissueClass > 0.5) {
+                    if (tissueClass < 2.5) color.rgb = mix(originalAtlasRGB,
+                        mix(%s, %s, %s), %s);
+                    else if (tissueClass < 3.5) color.rgb = mix(vec3(0.55,0.36,0.24),
+                        vec3(0.85,0.77,0.43), smoothstep(0.10,0.90,color.a));
+                    else color.rgb = originalAtlasRGB;
+                }
+            """ % (_JUNCTION_RGB, _TILLER_RGB,
+                   "$transition_mix(loc, u_shape)" if transition else "(tissueClass < 1.5 ? 0.0 : 1.0)",
+                   "$root_edge_weight(loc, u_shape)" if brush_fade else "1.0")
+        if mode == "translucent" and (zone is not None or junction is not None or brush is not None):
             new += "}"
-        snippet["in_loop"] = loop.replace(old, new + "\nif (color.a > 0.005) {" +
-                                         _SHADE.replace("POS",sample) + "}")
+        if mode == "translucent" and stake is not None:
+            new += "}"
+        shade = _SHADE.replace("POS",sample)
+        if mode == "translucent" and stake is not None:
+            # Keep CT relief on bamboo without the red/green side-light tints.
+            shade = shade.replace(_MATERIAL, """
+                if (onStake) {
+                    float shine = pow(max(dot(normal,normalize(whiteLamp+eyeDir)),0.0),32.0);
+                    color.rgb = color.rgb * (0.60 + 0.44 * max(dot(normal,whiteLamp),0.0))
+                              + vec3(0.27 * shine);
+                } else {
+            """ + _MATERIAL + "}")
+        snippet["in_loop"] = loop.replace(old, new + "\nif (color.a > 0.005) {" + shade + "}")
         snippet["before_loop"] = _FRAME + snippet["before_loop"]
         methods[mode] = snippet
     frag = node.shared_program.frag
-    regions = (("grain_contains", grain), ("junction_contains", junction))
+    regions = (("grain_contains", grain), ("junction_contains", junction), ("stake_contains", stake),
+               ("brush_contains", brush), ("root_edge_weight", brush_fade), ("transition_mix", transition))
     for name, _ in regions:
         if name in frag._set_items:
             frag[name] = None

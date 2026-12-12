@@ -8,11 +8,14 @@ import numpy as np
 import tifffile
 from napari.components import ViewerModel
 from qtpy.QtWidgets import QApplication, QDialog
+from qtpy.QtCore import Qt
 
 from rice_root_atlas_assistant.population import POPULATION, add_plant, create_population, read_population
 from rice_root_atlas_assistant.population_migrate import BACKUP, migrate_population
 from rice_root_atlas_assistant.population_panel import _Descriptors
-from rice_root_atlas_assistant.population_scan import scan_experiment, acquisition_groups, create_linked_atlas
+from rice_root_atlas_assistant.population_scan import (scan_experiment, plan_experiment, scan_selected,
+                                                        acquisition_groups, create_linked_atlas)
+from rice_root_atlas_assistant.import_review import ImportReview
 from rice_root_atlas_assistant.project import MANIFEST, read_project, write_project
 from rice_root_atlas_assistant.tiff_properties import voxel_size_um, isotropic_voxel_um
 from rice_root_atlas_assistant.workspace import Workspace
@@ -31,6 +34,78 @@ class ScanTests(unittest.TestCase):
         tifffile.imwrite(path, self.volume, photometric="minisblack", **kwargs)
         return path
 
+    def test_skip_planes_without_decoding_pixels_or_masking_corrupt_tiffs(self):
+        image = self.stack("volume.TIF")
+        for i, shape in enumerate([(6, 8), (1, 6, 8), (6, 8, 3)]):
+            tifffile.imwrite(self.folder / f"plane{i}.tiff", np.zeros(shape, np.uint8),
+                             photometric="rgb" if i == 2 else "minisblack")
+        (self.folder / "bad.tif").write_bytes(b"bad")
+        with patch.object(tifffile.TiffPage, "asarray", side_effect=AssertionError("pixels decoded")):
+            plan = plan_experiment(self.folder)
+            self.assertEqual(plan.total, 1)
+            entries, issues = scan_selected(plan)
+        self.assertEqual([e.source for e in entries], [image])
+        self.assertEqual(len(issues), 1)
+        self.assertIn("bad.tif", issues[0])
+
+    def test_local_review_thresholds_and_confirmed_exclusions(self):
+        self.app = QApplication.instance() or QApplication([])
+        images = self.folder / "Images"
+        image = self.stack("Images/keep/data.TIF")
+        many, dirs = images / "many", images / "dirs"
+        many.mkdir()
+        dirs.mkdir()
+        for i in range(99):
+            (many / f"{i}.TIFF").hardlink_to(image)
+            (dirs / str(i)).mkdir()
+        self.assertFalse(plan_experiment(images).needs_review)
+        tifffile.imwrite(many / "plane.tif", self.volume[0])
+        self.assertFalse(plan_experiment(images).needs_review)
+        (many / "99.TIFF").hardlink_to(image)
+        (dirs / "99").mkdir()
+        plan = plan_experiment(images)
+        self.assertEqual(plan.flagged, {Path("many"), Path("dirs")})
+        review = ImportReview(plan)
+        self.assertEqual(review.excluded(), ["dirs", "many"])
+        review.items[Path("dirs")].setCheckState(0, Qt.Unchecked)
+        self.assertEqual(review.excluded(), ["many"])
+        # A manifest outside the excluded branch must not reintroduce its TIFF.
+        project = images / "ref"
+        project.mkdir()
+        write_project(project, dict(version=1, source="../many/99.TIFF", shape=[5, 6, 7],
+                                    racines=[], talles=[], brouillon=None))
+        entries, issues = scan_selected(plan_experiment(images), review.excluded())
+        self.assertFalse(issues)
+        self.assertEqual([entry.source for entry in entries], [image])
+        dest = self.folder / "Atlas"
+        create_population(dest, images=images, excluded_folders=review.excluded())
+        self.assertEqual(read_population(dest)["import_excluded_folders"], ["many"])
+        review.close()
+
+    def test_global_review_threshold_without_any_large_single_folder(self):
+        source = self.stack("0/0.tif")
+        for i in range(20):
+            group = self.folder / str(i)
+            group.mkdir(exist_ok=True)
+            for j in range(50):
+                path = group / f"{j}.tif"
+                if path != source:
+                    path.hardlink_to(source)
+        tifffile.imwrite(group / "extra-plane.tif", self.volume[0])
+        self.assertFalse(plan_experiment(self.folder).needs_review)
+        (group / "50.tif").hardlink_to(source)
+        plan = plan_experiment(self.folder)
+        self.assertEqual(plan.total, 1001)
+        self.assertTrue(plan.needs_review)
+        self.assertFalse(plan.flagged)
+        with patch.object(ImportReview, "exec_", return_value=QDialog.Rejected), \
+                patch("rice_root_atlas_assistant.workspace.scan_selected") as scan:
+            self.app = QApplication.instance() or QApplication([])
+            host = Workspace(ViewerModel())
+            self.assertIsNone(host.review_import(self.folder))
+            scan.assert_not_called()
+            host.close()
+
     def test_create_sibling_atlas_and_cancel(self):
         self.app = QApplication.instance() or QApplication([])
         a = self.stack("Images/wet/A/scan.TIF", imagej=True, metadata={"axes":"ZYX", "unit":"um", "spacing":3},
@@ -44,7 +119,9 @@ class ScanTests(unittest.TestCase):
         with patch("rice_root_atlas_assistant.workspace.QFileDialog.getExistingDirectory",
                    return_value=str(images)), patch(
                    "rice_root_atlas_assistant.workspace.QInputDialog.getText",
-                   side_effect=[("", False), ("Atlas", True), ("Atlas", True)]), patch.object(_Descriptors, "exec_",
+                   side_effect=[("", False), ("Atlas", True), ("Atlas", True)]), patch(
+                   "rice_root_atlas_assistant.workspace.QInputDialog.getItem",
+                   side_effect=[("Not specified (set later)", True), ("TILLER-MAZE", True)]), patch.object(_Descriptors, "exec_",
                    side_effect=[QDialog.Rejected, QDialog.Accepted]):
             host.population_from_folder()
             self.assertFalse(atlas.exists())
@@ -57,6 +134,10 @@ class ScanTests(unittest.TestCase):
         self.assertEqual((pop["version"], pop["image_folder"]), (2, "Images"))
         plants = pop["plants"]
         self.assertEqual(len(plants), 2)
+        self.assertTrue(all(p["metadata"]["protocol"] == "TILLER-MAZE" for p in plants))
+        cards = host.dashboard.cards
+        self.assertIn("0.5 × 0.25 × 3 µm", cards.item(1).text())
+        self.assertIn("Voxel: not specified", cards.item(0).text())
         p = next(p for p in plants if p["id"] == "wet/A/scan")
         state = read_project(atlas / p["project"])
         self.assertEqual((atlas / p["project"] / state["source"]).resolve(), a)
@@ -147,7 +228,7 @@ class ScanTests(unittest.TestCase):
         self.assertFalse(issues)
         groups = acquisition_groups(images, entries)
         atlas = images.parent / "Atlas"
-        create_linked_atlas(images, atlas, groups)
+        create_linked_atlas(images, atlas, groups, protocol="MAZE")
         self.assertEqual(before, set(images.rglob("*")))
         self.assertFalse(list(atlas.rglob("*.tif")))
         with self.assertRaises(FileExistsError):
@@ -156,6 +237,7 @@ class ScanTests(unittest.TestCase):
         plants = read_population(atlas)["plants"]
         self.assertEqual([p["id"] for p in plants], ["K28", "T377"])
         for p in plants:
+            self.assertEqual(p["metadata"].get("protocol"), "MAZE")
             for role, relative in dict(Archi=p["project"], **p["associated"]).items():
                 project = atlas / relative
                 src = project / read_project(project)["source"]

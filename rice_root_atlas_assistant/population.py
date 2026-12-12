@@ -7,21 +7,22 @@ from contextlib import ExitStack
 from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
-import tifffile
-
 from .project import MANIFEST, _write_json, read_project, write_project
-from .tiff_properties import voxel_size_um
+from .protocols import protocol_entries
+from .tiff_properties import open_tiff, voxel_size_um
 
 
 POPULATION = "population.json"
 FIELDS = ("genotype", "condition", "replicate", "stage", "protocol")
 
 
-def create_population(folder, *, images=None):
+def create_population(folder, *, images=None, excluded_folders=()):
     """Create (never overwrite) an index, and return it."""
     if images is not None:
         images, root = sibling_atlas_paths(images, folder)
         data = dict(type="population", version=2, image_folder=images.name, plants=[])
+        if excluded_folders:
+            data["import_excluded_folders"] = sorted(excluded_folders)
         with ExitStack() as undo:
             root.mkdir()
             undo.callback(root.rmdir)
@@ -92,6 +93,24 @@ def read_population(folder):
     return data
 
 
+def plant_protocol(project):
+    """Use the owning plant's protocol, including for associated HR acquisitions."""
+    if project is None:
+        return ""
+    project = Path(project).resolve()
+    for folder in project.parents:
+        if (folder / POPULATION).is_file():
+            relative = project.relative_to(folder).as_posix()
+            for plant in read_population(folder)["plants"]:
+                if relative in (plant["project"], *plant.get("associated", {}).values()):
+                    return plant["metadata"].get("protocol") or ""
+    return ""
+
+
+def iodine_protocol(project):
+    return any(entry["iodine"] is True for entry in protocol_entries(plant_protocol(project)))
+
+
 def _threshold(value):
     if type(value) in (float, int):
         try:
@@ -114,16 +133,23 @@ def set_reference_threshold(folder, value: float | None):
     return data
 
 
+class SingleSlice(ValueError):
+    """A plane is not an acquisition volume."""
+
+
 def _shape(source, expected=None, *, header_only=False):
     if not source.is_file():
         raise FileNotFoundError(source)
     if source.suffix.lower() not in (".tif", ".tiff"):
         raise ValueError("Choose a TIFF file.")
-    with tifffile.TiffFile(source) as tif:
+    with open_tiff(source) as tif:
         if not tif.series:
             raise ValueError("TIFF file contains no image.")
         series = tif.series[0]
         shape = list(series.shape)
+        if ("Y" in series.axes and "X" in series.axes
+                and all(n == 1 for axis, n in zip(series.axes, shape) if axis not in "YXSC")):
+            raise SingleSlice("Choose a grayscale TIFF stack, not a single slice.")
         if (len(shape) != 3 or min(shape) < 3 or series.dtype.kind not in "uif"
                 or "S" in series.axes or (header_only and series.axes not in ("ZYX", "QYX", "IYX"))):
             raise ValueError("Choose a grayscale TIFF stack (Z, Y, X).")
@@ -146,6 +172,12 @@ def _shape(source, expected=None, *, header_only=False):
 
 def source_allowed(root, data, source):
     source = source.resolve()
+    if data.get("disk_campaign"):
+        from .disk_inventory import CampaignRef, PROJECTS
+        if root.parent.name != PROJECTS:
+            raise ValueError("Attached population is outside its disk project folder.")
+        disk = root.parent.parent
+        return source.is_relative_to(CampaignRef(disk.name, data["disk_campaign"]).resolve(disk.parent))
     return (source.is_relative_to(root) or
             (data["version"] == 2 and source.is_relative_to(root.parent / data["image_folder"])))
 
@@ -153,6 +185,8 @@ def source_allowed(root, data, source):
 def _portable_source(root, project, source, undo, data):
     """Reuse an internal TIFF or copy an external TIFF without overwriting."""
     if not source_allowed(root, data, source):
+        if data.get("disk_campaign"):
+            raise ValueError("Choose a TIFF inside the attached campaign.")
         dest = project / source.name
         if dest.exists() or dest.is_symlink():
             dest = project / f"{source.stem}-{uuid4().hex}{source.suffix}"

@@ -7,6 +7,9 @@ import numpy as np
 
 from .anatomy import calibration_midpoint
 from .core import root_names
+from . import shoot_points, shoot_brush
+from .annotation_history import HISTORY, updated_history, validate_history
+from .stake import absence_from_marks
 
 
 MANIFEST = "projet-racines.json"
@@ -45,14 +48,32 @@ def apply_pending_refit(folder,state,volume):
     return [names[i] for i,_ in selected]
 
 
-def write_project(folder, state, *, create=False):
-    _write_json(Path(folder) / MANIFEST, state, create=create)
+def write_project(folder, state, *, create=False, annotation_modes=None):
+    if shoot_brush.FIELD in state:
+        shoot_brush.validate(state[shoot_brush.FIELD],state["shape"])
+    if shoot_points.FIELD in state:
+        shoot_points.validate_groups(state[shoot_points.FIELD], state.get("shape"))
+    dest = Path(folder) / MANIFEST
+    if not create and dest.is_file():
+        previous = json.loads(dest.read_text(encoding="utf-8"))
+        history = updated_history(previous, state, annotation_modes or {})
+        if history:
+            state = dict(state, **{HISTORY: history})
+    elif annotation_modes or create:
+        history = updated_history({}, state, annotation_modes or {})
+        if history:
+            state = dict(state, **{HISTORY: {**history, **state.get(HISTORY, {})}})
+    if HISTORY in state:
+        validate_history(state[HISTORY])
+    _write_json(dest, state, create=create)
 
 
 def _write_json(dest, state, *, create=False):
     with NamedTemporaryFile(dir=dest.parent, mode="w", encoding="utf-8", delete=False) as stream:
         tmp = Path(stream.name)
         try:
+            if "ProjDirAtlasAssistant" in dest.parent.parts:
+                os.fchmod(stream.fileno(), 0o660)
             json.dump(state, stream, ensure_ascii=False, allow_nan=False)
             stream.flush()
             os.fsync(stream.fileno())
@@ -67,6 +88,8 @@ def _write_json(dest, state, *, create=False):
 def read_project(folder, *, preserve_legacy=False):
     data = json.loads((Path(folder)/MANIFEST).read_text(encoding="utf-8"))
     try:
+        if HISTORY in data:
+            validate_history(data[HISTORY])
         if (type(data["version"]) is not int or data["version"] not in (1, 2)
                 or not isinstance(data["source"], str) or not data["source"]):
             raise ValueError("Format de projet inconnu.")
@@ -84,7 +107,27 @@ def read_project(folder, *, preserve_legacy=False):
             raise ValueError("Invalid background noise calibration.")
         if shape.shape != (3,) or shape.dtype.kind not in "iu" or np.any(shape < 3):
             raise ValueError("Dimensions du projet invalides.")
+        def valid_stake_ranges(ranges):
+            return (isinstance(ranges, list) and all(
+                    isinstance(span, list) and len(span) == 2 and all(type(z) is int for z in span)
+                    and 0 <= span[0] <= span[1] < shape[0] for span in ranges)
+                    and all(a[1] < b[0] for a, b in zip(ranges, ranges[1:])))
+
         for mask in data.get("tuteurs", []):
+            absent = mask.get("absent_z", [])
+            if not valid_stake_ranges(absent):
+                raise ValueError("Invalid absent stake slice ranges.")
+            if "absence_marks" in mask:
+                marks = mask["absence_marks"]
+                if not isinstance(marks, dict) or not valid_stake_ranges(marks.get("fixed")):
+                    raise ValueError("Invalid stake absence marks.")
+                missing, present = marks.get("missing"), marks.get("present")
+                if any(not isinstance(points, list) or any(type(z) is not int or not 0 <= z < shape[0] for z in points)
+                       or points != sorted(set(points)) for points in (missing, present)):
+                    raise ValueError("Invalid stake presence or absence slices.")
+                if (set(missing) & set(present)
+                        or absence_from_marks(int(shape[0]), missing, present, marks["fixed"]) != absent):
+                    raise ValueError("Stake absence marks do not match the saved exclusion ranges.")
             pitch = mask.get("voxel_um")
             if pitch is not None and (type(pitch) not in (int, float) or not np.isfinite(pitch) or pitch <= 0):
                 raise ValueError("Invalid stake voxel size.")
@@ -130,6 +173,10 @@ def read_project(folder, *, preserve_legacy=False):
         if data.get("shoot_transition") is not None:
             from .shoot_transition import validate_annotation
             validate_annotation(data["shoot_transition"], shape)
+        if shoot_points.FIELD in data:
+            shoot_points.validate_groups(data[shoot_points.FIELD], shape)
+        if shoot_brush.FIELD in data:
+            shoot_brush.validate(data[shoot_brush.FIELD],shape)
         if data.get("grain_surface") is not None:
             from .grain import validate_annotation as validate_grain
             validate_grain(data["grain_surface"], shape)

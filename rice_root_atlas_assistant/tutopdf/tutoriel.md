@@ -163,7 +163,7 @@ When the path is satisfactory, name the root (for example `R2`), then click **Ac
 
 ## 6. Resume work and export {#export .nouvelle-page}
 
-Annotations and the current draft path are saved automatically. To resume, use **Open a project…** and choose `projet-racines.json` for a plant or `population.json` to return to the mosaic. If the TIFF has moved, specify its new location.
+Annotations and the current draft path are saved automatically. To resume, use **Browse shared data… → Open another project…** and choose `projet-racines.json` for a plant or `population.json` to return to the mosaic. If the TIFF has moved, specify its new location.
 
 Under **Project → Export validated roots…**, choose a destination folder. The assistant creates a new export without overwriting earlier ones: **one straightened TIFF per root** and **one JSON file** containing names, associations and paths in ZYX coordinates.
 

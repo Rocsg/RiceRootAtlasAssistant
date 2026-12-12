@@ -50,3 +50,17 @@ class DiagnosticTests(unittest.TestCase):
                 handler.handle(logging.LogRecord("vispy", logging.WARNING, "", 0, message, (), None))
                 self.assertLessEqual(path.stat().st_size, LIMIT)
                 self.assertTrue(path.read_text().endswith(f" fin {i}\n"))
+
+    def test_texture_upload_loop_preserves_first_trace_and_prior_action(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"diagnostic.log"
+            handler = RecentLog(path)
+            handler.handle(logging.makeLogRecord(dict(msg="Ouverture de la vue")))
+            for _ in range(128):
+                handler.handle(logging.makeLogRecord(dict(
+                    msg="Napari error: GLError(baseOperation = glTexSubImage2D)\n"+"x"*5000,
+                    levelno=logging.ERROR)))
+            text = path.read_text()
+            self.assertIn("Ouverture de la vue", text)
+            self.assertEqual(text.count("x"*5000), 1)
+            self.assertIn("Répétition GL ×128", text)

@@ -1,10 +1,13 @@
 """Drag handles for the wizard's single-slice ellipse editor."""
 import numpy as np
-from qtpy.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from qtpy.QtCore import QEvent, QObject, QPointF, QRectF, Qt, Signal
 from qtpy.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from qtpy.QtWidgets import QApplication, QSizePolicy, QWidget
 
 from .wizard_layout import PreviewLabel
+
+
+SLICE_NAVIGATION = "Wheel: zoom · Ctrl+wheel: slices · Middle drag or Space+left drag: pan"
 
 
 def wheel_steps(event):
@@ -12,10 +15,64 @@ def wheel_steps(event):
     return delta/120 if delta else event.pixelDelta().y()/40
 
 
+class NapariSlicePan(QObject):
+    def __init__(self, canvas, scene, *, space_enabled=None):
+        super().__init__(canvas.native)
+        self.canvas, self.scene = canvas, scene
+        self.space_enabled = space_enabled or (lambda: True)
+        self.space_held = False
+        self.pointer = None
+        self.button = Qt.NoButton
+        QApplication.instance().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        kind = event.type()
+        native = self.canvas.native
+        if ((watched is native and kind in (QEvent.Hide, QEvent.UngrabMouse))
+                or (kind == QEvent.WindowDeactivate and watched is native.window())):
+            self.space_held = False
+            self.pointer = None
+            self.button = Qt.NoButton
+        if self.scene.dims.ndisplay != 2:
+            return False
+        if kind in (QEvent.ShortcutOverride, QEvent.KeyPress, QEvent.KeyRelease) and event.key() == Qt.Key_Space:
+            if kind == QEvent.KeyRelease and self.space_held:
+                if not event.isAutoRepeat():
+                    self.space_held = False
+                return True
+            if self.space_enabled() and (watched is native or (native.underMouse() and native.window().isActiveWindow())):
+                if kind == QEvent.KeyPress:
+                    self.space_held = True
+                event.accept()
+                return True
+        if watched is not native:
+            return False
+        if kind == QEvent.MouseButtonPress and (event.button() == Qt.MiddleButton
+                or (event.button() == Qt.LeftButton and self.space_held and self.space_enabled())):
+            self.button = event.button()
+            self.pointer = event.position()
+            return True
+        release = kind == QEvent.MouseButtonRelease and event.button() == self.button
+        if self.pointer is not None and (kind == QEvent.MouseMove or release):
+            def world(p):
+                return np.asarray(self.canvas._map_canvas2world((p.x(), p.y()), self.canvas.view)[-2:])
+
+            p = event.position()
+            center = np.array(self.scene.camera.center, dtype=float)
+            center[-2:] += world(self.pointer)-world(p)
+            self.scene.camera.center = tuple(center)
+            self.pointer = None if release else p
+            if release:
+                self.button = Qt.NoButton
+            return True
+        return False
+
+
 class PanDrag:
     def init_pan(self):
         self.space_held = False
         self.pan_pointer = None
+        self.pan_button = Qt.NoButton
         self.installEventFilter(self)
 
     def showEvent(self, event):
@@ -28,6 +85,8 @@ class PanDrag:
         self.installEventFilter(self)
         self.space_held = False
         self.pan_pointer = None
+        self.pan_button = Qt.NoButton
+        self.unsetCursor()
         super().hideEvent(event)
 
     def eventFilter(self, watched, event):
@@ -47,8 +106,11 @@ class PanDrag:
         return super().eventFilter(watched, event)
 
     def start_pan(self, event):
-        if event.button() == Qt.LeftButton and (self.space_held or event.modifiers() & Qt.ShiftModifier):
+        button = event.button()
+        if button == Qt.MiddleButton or (
+                button == Qt.LeftButton and (self.space_held or event.modifiers() & Qt.ShiftModifier)):
             self.pan_pointer = event.localPos()
+            self.pan_button = button
             self.setCursor(Qt.ClosedHandCursor)
             event.accept()
             return True
@@ -66,8 +128,9 @@ class PanDrag:
         return True
 
     def finish_pan(self, event):
-        if event.button() == Qt.LeftButton and self.move_pan(event):
+        if event.button() == self.pan_button and self.move_pan(event):
             self.pan_pointer = None
+            self.pan_button = Qt.NoButton
             self.unsetCursor()
             return True
         return False
@@ -81,8 +144,7 @@ class StakePreview(PanDrag, PreviewLabel):
     def __init__(self):
         super().__init__()
         self.init_pan()
-        self.control_scroll_enabled = False
-        self.setToolTip("Scroll to zoom. Shift or Space + left drag to pan.")
+        self.setToolTip(SLICE_NAVIGATION)
 
     def pan_by(self, dy, dx):
         self.panned.emit(dy, dx)
@@ -102,7 +164,7 @@ class StakePreview(PanDrag, PreviewLabel):
     def wheelEvent(self, event):
         steps = wheel_steps(event)
         if steps:
-            if self.control_scroll_enabled and event.modifiers() & Qt.ControlModifier:
+            if event.modifiers() & Qt.ControlModifier:
                 self.control_scrolled.emit(steps)
             else:
                 self.zoomed.emit(steps)
@@ -158,7 +220,8 @@ class EllipseHandles(PanDrag, QWidget):
 
     def wheelEvent(self, event):
         steps = wheel_steps(event)
-        if steps and self.drag is None and self.pan_pointer is None:
+        if (steps and not (event.modifiers() & Qt.ControlModifier)
+                and self.drag is None and self.pan_pointer is None):
             self.zoom_level = float(np.clip(self.zoom_level+steps, -8, 8))
             self.frame_image()
             self.update()

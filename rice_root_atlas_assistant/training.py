@@ -10,6 +10,8 @@ from .training_plant import (
     COLLAR, EXAM_Z, HOOK, LANDING_Z, NEARBY_ROOTS_Z, STAKE_SLICES, VOXEL_UM, make_training_plant, stake_center,
 )
 from .views import Companion, annotation_points, camera_state, restore_camera
+from .stake_ellipse_editor import NapariSlicePan
+from .wizard_layout import maximizable
 
 
 FRONT_ANGLES = (180, 0, -90)
@@ -83,6 +85,7 @@ PRACTICE = (
 class DrivingLicense(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
+        maximizable(self)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle("3D driving license · Training plant")
         self.resize(1120, 710)
@@ -142,6 +145,7 @@ class DrivingLicense(QDialog):
         left_layout.addWidget(xy_controls)
         self.xy = ViewerModel(ndisplay=2)
         self.xy_view = QtViewer(self.xy)
+        self.slice_pan = NapariSlicePan(self.xy_view.canvas, self.xy)
         left_layout.addWidget(self.xy_view, 1)
         panels.addWidget(left, 1)
 

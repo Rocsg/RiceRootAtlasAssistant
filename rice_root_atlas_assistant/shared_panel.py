@@ -6,14 +6,18 @@ from time import monotonic
 from napari.qt.threading import create_worker
 from qtpy.QtCore import Qt, QUrl, QTimer, Signal
 from qtpy.QtGui import QDesktopServices
-from qtpy.QtWidgets import (QDialog, QFileDialog, QHBoxLayout, QLabel, QListWidget,
+from qtpy.QtWidgets import (QDialog, QFileDialog, QLabel, QListWidget,
                             QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
-                            QSplitter, QVBoxLayout, QWidget)
+                            QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
 from . import shared_model as lib
 from .population import POPULATION
 from .training_events import TrainingDetail, VALIDATION_PREFIX
+from .training_map import TrainingMap
+from .wizard_layout import maximizable
 
+
+from . import admin
 
 ROOT_TUNE_TAIL = True
 
@@ -25,7 +29,9 @@ class SharedPanel(QDialog):
     def __init__(self, parent, current=None):
         super().__init__(parent)
         self.setWindowTitle("Shared models")
-        self.setSizeGripEnabled(True)
+        maximizable(self)
+        area = (parent or self).screen().availableGeometry()
+        self.resize(min(1100, round(area.width()*.92)), min(850, round(area.height()*.90)))
         self.library = lib.library_folder()
         self.library.mkdir(parents=True, exist_ok=True)
         self.worker = None
@@ -36,42 +42,65 @@ class SharedPanel(QDialog):
         controls = QWidget()
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        splitter.addWidget(controls)
-        controls_layout.addWidget(QLabel("Contributing populations · only checked paths are used."))
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidget(controls)
+        splitter.addWidget(scroll)
+        controls_layout.addWidget(QLabel("Choose the populations to train on:"))
         self.pops = QListWidget()
+        self.pops.setMaximumHeight(96)
         controls_layout.addWidget(self.pops)
         self.add = QPushButton("Add or relocate a population…")
         self.add.clicked.connect(self.pick)
         controls_layout.addWidget(self.add)
+        self.joint_training = QPushButton("Train joint root/junction/grain")
+        self.joint_training.setToolTip("SegFormer3D: root, junction, grain and background.")
+        self.joint_training.clicked.connect(lambda: self.train(kind="joint_segformer3d"))
+        font = self.joint_training.font()
+        font.setBold(True)
+        self.joint_training.setFont(font)
         self.start = QPushButton("Train root tracking model")
         self.start.clicked.connect(self.train)
         self.root_axes_training = QPushButton("Train root-axis detector")
         self.root_axes_training.clicked.connect(lambda: self.train(kind="root_axes"))
-        root_row = QHBoxLayout()
-        root_row.addWidget(self.start)
-        root_row.addWidget(self.root_axes_training)
-        controls_layout.addLayout(root_row)
-        self.stake_training = QPushButton("Train stake model")
+        self.stake_training = QPushButton("Train stake SegFormer3D")
         self.stake_training.setToolTip(
-            "Train SegFormer2D on accepted annotations from checked populations "
+            "Train SegFormer3D on accepted annotations from checked populations "
             "and activate it automatically on success.")
         self.stake_training.clicked.connect(lambda: self.train(kind="stake"))
-        controls_layout.addWidget(self.stake_training)
         self.junction_training = QPushButton("Train T0 center detector")
         self.junction_training.clicked.connect(lambda: self.train(kind="junction"))
         self.junction_tissue_training = QPushButton("Train junction tissue detector")
         self.junction_tissue_training.setToolTip("Train the 3D junction tissue segmentation from T0-centered cubes.")
         self.junction_tissue_training.clicked.connect(lambda: self.train(kind="t0_segmentation"))
-        junction_row = QHBoxLayout()
-        junction_row.addWidget(self.junction_training)
-        junction_row.addWidget(self.junction_tissue_training)
-        controls_layout.addLayout(junction_row)
         self.shoot_training = QPushButton("Train shoot boundary model")
         self.shoot_training.clicked.connect(lambda: self.train(kind="shoot"))
-        controls_layout.addWidget(self.shoot_training)
+        self.brush_training = QPushButton("Train jonction/tiller from brush")
+        self.brush_training.setFont(font)
+        self.brush_training.setStyleSheet("QPushButton:enabled { color: white; background: #186c87; padding: 6px; }")
+        self.brush_training.setToolTip("Train junction / tiller segmentation from saved brush annotations.")
+        self.brush_training.clicked.connect(lambda: self.train(kind="brush"))
+        self.surface_training = QPushButton("Legacy: train from transition points")
+        self.surface_training.setToolTip("Learn from saved tiller points on the whole 40 mm T0 CT cube. "
+                                         "Independent radial SegFormer3D; older patch models are kept.")
+        self.surface_training.clicked.connect(lambda: self.train(kind="tiller_surface"))
         self.grain_training = QPushButton("Train grain model")
         self.grain_training.clicked.connect(lambda: self.train(kind="grain"))
-        controls_layout.addWidget(self.grain_training)
+        controls_layout.addWidget(TrainingMap([
+            ((self.stake_training, None), (self.brush_training, (338, 206))),
+            ((self.junction_training, (336, 273)), (self.junction_tissue_training, (383, 287))),
+            ((self.joint_training, (339, 348)), (self.grain_training, (191, 429))),
+            ((self.start, (260, 468)), (self.root_axes_training, (387, 487))),
+        ]), 1)
+        controls_layout.addWidget(self.shoot_training)
+        controls_layout.addWidget(self.surface_training)
+        if not admin.is_admin():
+            for button in (self.start, self.joint_training, self.root_axes_training,
+                           self.stake_training, self.junction_training, self.junction_tissue_training,
+                           self.shoot_training, self.brush_training, self.surface_training, self.grain_training):
+                button.setEnabled(False)
+                button.setToolTip("Training requires the administrator account.")
         self.elapsed = QLabel()
         self.elapsed.hide()
         controls_layout.addWidget(self.elapsed)
@@ -135,6 +164,12 @@ class SharedPanel(QDialog):
                 QMessageBox.warning(self, "Population", str(exc))
 
     def reload_versions(self):
+        from datetime import datetime
+        from . import brush_map
+        for field,button in ((brush_map.JOINT,self.joint_training),(brush_map.FIELD,self.brush_training)):
+            revision = brush_map.version(field)
+            button.setToolTip("Active model: "+(datetime.fromtimestamp(revision/1e9).strftime("%Y-%m-%d %H:%M:%S")
+                                                 if revision else "not trained"))
         self.history = lib.versions(self.library)
         active = lib.active_path(self.library)
         self.active_id = active.parent.name if active else None
@@ -159,6 +194,7 @@ class SharedPanel(QDialog):
         self.info.setText("\n".join(lines))
 
     def train(self, *, kind="root"):
+        admin.require_admin()
         selected = sorted(self.selected())
         if not selected:
             QMessageBox.information(self, "Shared model", "Select at least one population.")
@@ -177,13 +213,22 @@ class SharedPanel(QDialog):
             from .junction_training import train_and_activate
             fn, options = train_and_activate, {}
         elif kind == "stake":
-            from .stake_training import train_and_activate
+            from .stake_segformer3d import train_and_activate
             fn, options = train_and_activate, {}
         elif kind == "grain":
             from .grain_training import train_and_activate
             fn, options = train_and_activate, {}
+        elif kind == "tiller_surface":
+            from .tiller_surface import train_and_activate
+            fn, options = train_and_activate, {}
         elif kind == "shoot":
             from .shoot_training import train_and_activate
+            fn, options = train_and_activate, {}
+        elif kind == "brush":
+            from .brush_segmentation import train_and_activate
+            fn, options = train_and_activate, {}
+        elif kind == "joint_segformer3d":
+            from .joint_segformer3d import train_and_activate
             fn, options = train_and_activate, {}
         elif kind == "root_axes":
             from .t0_segmentation import train_and_activate
@@ -195,15 +240,40 @@ class SharedPanel(QDialog):
             fn, options = lib.train_candidate, {"tune_tail": ROOT_TUNE_TAIL}
         self.worker = create_worker(fn, self.library, selected, cancelled=self.stop,
                                     progress=self.report, _ignore_errors=True, **options)
-        for w in (self.pops, self.add, self.start, self.stake_training,
-                  self.junction_training, self.shoot_training, self.grain_training,
-                  self.root_axes_training, self.junction_tissue_training):
+        for w in (self.pops, self.add, self.start, self.stake_training, self.brush_training,
+                  self.junction_training, self.shoot_training, self.surface_training, self.grain_training,
+                  self.root_axes_training, self.junction_tissue_training, self.joint_training):
             w.setEnabled(False)
         self.cancel.show()
         self.info.setText("Extracting data and training. The active model remains unchanged.")
         self.worker.errored.connect(self.failed)
+        if kind in ("brush","joint_segformer3d") and getattr(self.parent(),"editor",None) is not None:
+            self.worker.returned.connect(self.refresh_open_regions)
         self.worker.finished.connect(self.finished)
         self.worker.start()
+
+    def refresh_open_regions(self, _result=None):
+        from . import brush_map, brush_segmentation, joint_segformer3d, shoot_brush
+        editor = self.parent().editor
+        if editor is None or not editor.junction_slot:
+            self.report("Model activated; no open specimen with confirmed T0 to refresh.")
+            return
+        is_joint = self.training_kind == "joint_segformer3d"
+        field = brush_map.JOINT if is_joint else brush_map.FIELD
+        try:
+            revision = brush_map.version(field)
+            if is_joint:
+                grid = joint_segformer3d.predict_cube(editor.volume,editor.tillers[editor.junction_slot-1],
+                        editor.fit_fields[0].value(),editor.stakes,editor.background_noise,
+                        check=lambda:None,progress=self.report)
+            else:
+                grid = brush_segmentation.predict(editor)
+            brush_map.save(editor,grid,editor.loaded_state.get(shoot_brush.FIELD,[]),
+                           revision=revision,joint=is_joint)
+        except (RuntimeError,ValueError,OSError) as exc:
+            self.failed(f"Model activated, but the open specimen's map was not refreshed: {exc}")
+            return
+        self.report("Open specimen's Atlas regions refreshed; other specimens left unchanged.")
 
     def duration(self):
         minutes, seconds = divmod(int(monotonic()-self.started), 60)
@@ -237,9 +307,9 @@ class SharedPanel(QDialog):
         self.update_elapsed()
         self.worker = None
         self.cancel.hide()
-        for w in (self.pops, self.add, self.start, self.stake_training,
-                  self.junction_training, self.shoot_training, self.grain_training,
-                  self.root_axes_training, self.junction_tissue_training):
+        for w in (self.pops, self.add, self.start, self.stake_training, self.brush_training,
+                  self.junction_training, self.shoot_training, self.surface_training, self.grain_training,
+                  self.root_axes_training, self.junction_tissue_training, self.joint_training):
             w.setEnabled(True)
         self.reload_versions()
 

@@ -5,7 +5,7 @@ import os
 from contextlib import ExitStack
 from pathlib import Path
 
-from .population import POPULATION, _shape, sibling_atlas_paths
+from .population import POPULATION, SingleSlice, _shape, sibling_atlas_paths
 from .project import MANIFEST, read_project, write_project, _write_json
 from .tiff_properties import voxel_size_um
 
@@ -18,14 +18,35 @@ class Candidate:
     conflict: bool
 
 
-def scan_experiment(folder):
+@dataclass
+class ScanPlan:
+    root: Path
+    counts: dict  # relative folder -> (importable TIFF volumes, immediate subfolders)
+    images: list
+    manifests: list
+    errors: list
+
+    @property
+    def total(self):
+        return len(self.images)
+
+    @property
+    def flagged(self):
+        return {p for p, (files, dirs) in self.counts.items() if files >= 100 or dirs >= 100}
+
+    @property
+    def needs_review(self):
+        return self.total > 1000 or bool(self.flagged)
+
+
+def plan_experiment(folder):
     root = Path(folder).resolve()
     if (root / POPULATION).exists() or (root / MANIFEST).exists():
-        raise ValueError("This folder is already a project. Use “Open a project…”.")
-    projects, images, issues = defaultdict(list), [], []
+        raise ValueError("This folder is already a project. Use “Browse shared data…” → “Open another project…”.")
+    plan = ScanPlan(root, {}, [], [], [])
 
     def report(error):
-        issues.append(str(error))
+        plan.errors.append((Path(error.filename), str(error)))
 
     for dirname, dirs, names in os.walk(root, onerror=report):
         base = Path(dirname)
@@ -34,22 +55,60 @@ def scan_experiment(folder):
             continue
         if MANIFEST in names:
             dirs.clear()  # A plant's own derived images are not new acquisitions.
-            try:
-                state = read_project(base)
-                projects[(base / state["source"]).resolve()].append(base / MANIFEST)
-            except (OSError, ValueError) as exc:
-                issues.append(f"{base.relative_to(root)} : {exc}")
+            plan.manifests.append(base)
+            plan.counts[base.relative_to(root)] = (0, 0)
             continue
         dirs[:] = sorted(d for d in dirs if not d.startswith(".") and not (base / d).is_symlink())
-        images.extend(base / n for n in sorted(names) if not n.startswith(".") and
-                      Path(n).suffix.lower() in (".tif", ".tiff") and not (base / n).is_symlink())
+        volumes = []
+        for name in sorted(names):
+            image = base / name
+            if name.startswith(".") or image.suffix.lower() not in (".tif", ".tiff") or image.is_symlink():
+                continue
+            try:
+                _shape(image, header_only=True)
+            except SingleSlice:
+                continue
+            except (OSError, ValueError) as exc:
+                plan.errors.append((image, f"{image} : {exc}"))
+            else:
+                volumes.append(image)
+        plan.counts[base.relative_to(root)] = (len(volumes), len(dirs))
+        plan.images.extend(volumes)
+    return plan
+
+
+def scan_experiment(folder):
+    return scan_selected(plan_experiment(folder))
+
+
+def scan_selected(plan, excluded=()):
+    root = plan.root
+    ignored = {root / path for path in excluded}
+    def included(path):
+        return path not in ignored and ignored.isdisjoint(path.parents)
+
+    issues = [message for path, message in plan.errors if included(path)]
+    images = {image for image in plan.images if included(image)}
+    projects = defaultdict(list)
+    for base in plan.manifests:
+        if included(base):
+            try:
+                state = read_project(base)
+                source = (base / state["source"]).resolve()
+                if included(source):
+                    projects[source].append(base / MANIFEST)
+            except (OSError, ValueError) as exc:
+                issues.append(f"{base.relative_to(root)} : {exc}")
 
     entries = []
-    for image in sorted(set(images) | projects.keys()):
+    for image in sorted(images | projects.keys()):
         manifests = projects.get(image, ())
         try:
-            _shape(image, header_only=True)
+            if image not in images:
+                _shape(image, header_only=True)
             sizes = voxel_size_um(image)
+        except SingleSlice:
+            continue
         except (OSError, ValueError) as exc:
             issues.append(f"{image} : {exc}")
             continue
@@ -90,7 +149,7 @@ def acquisition_groups(images, entries):
     return groups
 
 
-def create_linked_atlas(images, destination, groups):
+def create_linked_atlas(images, destination, groups, *, protocol="", excluded_folders=()):
     images, destination = sibling_atlas_paths(images, destination)
     if not groups:
         raise ValueError("Choose at least one plant.")
@@ -98,8 +157,10 @@ def create_linked_atlas(images, destination, groups):
         destination.mkdir()  # Never reuse or overwrite an existing atlas.
         undo.callback(destination.rmdir)
         data = dict(type="population", version=2, image_folder=images.name, plants=[])
+        if excluded_folders:
+            data["import_excluded_folders"] = sorted(excluded_folders)
         for plant, roles in groups.items():
-            record = dict(id=plant, metadata={}, associated={})
+            record = dict(id=plant, metadata={"protocol": protocol} if protocol else {}, associated={})
             for role, entry in roles.items():
                 rel = entry.source.resolve().relative_to(images)
                 if rel.parts[:2] != (plant, role):

@@ -1,0 +1,143 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "term": "IR64",
+      "type": "Genotype",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Primavera",
+      "type": "Genotype",
+      "value": "None",
+      "aliases": [
+        "Prim"
+      ]
+    },
+    {
+      "term": "{n} leaves",
+      "type": "Stage",
+      "value": "Integer",
+      "aliases": [
+        "{n} feuilles"
+      ]
+    },
+    {
+      "term": "Tiller",
+      "type": "Protocol",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Maze",
+      "type": "Protocol",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "TillerMaze",
+      "type": "Protocol",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Atlas",
+      "type": "Protocol",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Builders",
+      "type": "Protocol",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Kitaake",
+      "type": "Genotype",
+      "value": "None",
+      "aliases": [
+        "Kitake"
+      ]
+    },
+    {
+      "term": "Diaphragm",
+      "type": "Observation",
+      "value": "None",
+      "aliases": [
+        "Diaphragme"
+      ]
+    },
+    {
+      "term": "Cortical bridge",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Branching",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Nodal",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Coronary",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Seminal",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Xylem",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Root-shoot junction",
+      "type": "Observation",
+      "value": "None",
+      "aliases": [
+        "junction, jonction"
+      ]
+    },
+    {
+      "term": "Iode",
+      "type": "Observation",
+      "value": "None",
+      "aliases": [
+        "Iodine, Radiocontrastant, Iopamidol"
+      ]
+    },
+    {
+      "term": "Cavity",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Aerenchyma",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    },
+    {
+      "term": "Ballast",
+      "type": "Observation",
+      "value": "None",
+      "aliases": []
+    }
+  ]
+}

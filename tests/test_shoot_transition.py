@@ -67,6 +67,7 @@ class ShootTransitionTests(unittest.TestCase):
 
     def test_saving_records_review_not_proposal(self):
         wizard = Mock(shoot_t0=[5, 8, 8], shoot_voxel_um=100)
+        wizard.finish_shoot.side_effect = lambda: PlantWizard.finish_shoot(wizard)
         wizard.editor.volume.shape = (300, 17, 17)
         PlantWizard.save_shoot(wizard, 90)
         wizard.editor.save_wizard_state.assert_called_once_with(

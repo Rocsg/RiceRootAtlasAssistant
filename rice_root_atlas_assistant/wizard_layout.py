@@ -3,11 +3,15 @@ from qtpy.QtCore import Qt, Signal
 from qtpy.QtWidgets import QLabel, QSizePolicy
 
 
-def size_editor(dialog):
+def maximizable(dialog):
     dialog.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
+    dialog.setSizeGripEnabled(True)
+
+
+def size_editor(dialog):
+    maximizable(dialog)
     area = dialog.parentWidget().screen().availableGeometry()
     dialog.resize(round(area.width()*.88), round(area.height()*.86))
-    dialog.setSizeGripEnabled(True)
 
 
 class PreviewLabel(QLabel):

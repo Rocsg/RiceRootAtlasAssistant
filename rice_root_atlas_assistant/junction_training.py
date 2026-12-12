@@ -25,7 +25,8 @@ NEAR_RADIUS = .75*j.PATCH
 
 
 def origin_axes(shape):
-    return [np.unique(np.r_[np.arange(0, n-j.PATCH+1, j.GRID), n-j.PATCH]) for n in shape]
+    ends = [max(0, n-j.PATCH) for n in shape]
+    return [np.unique(np.r_[np.arange(0, end+1, j.GRID), end]) for end in ends]
 
 
 def annotated_junction(state):
@@ -56,9 +57,8 @@ def training_region(state):
     region, (lo, hi) = j.trusted_z_grid(nz, masks, voxel)
     start, stop = region.start, region.stop
     shape = (stop-start, j.grid_count(ny, step), j.grid_count(nx, step))
-    if min(shape) < j.PATCH:
-        raise ValueError(f"trusted Z interval [{lo}, {hi}] or image width is too small "
-                         f"for a complete patch on the {j.GRID_UM:g} um grid")
+    if min(shape) <= 0:
+        raise ValueError(f"trusted Z interval [{lo}, {hi}] or image width is empty on the junction grid")
     annotation = annotated_junction(state)
     if annotation is None:
         raise ValueError("no unambiguous root-shoot junction annotation")
@@ -70,7 +70,7 @@ def training_region(state):
     axes = origin_axes(shape)
     distances = [(a+(j.PATCH-1)/2-p)**2 for a, p in zip(axes, point)]
     if sum(d.min() for d in distances) > NEAR_RADIUS**2 or sum(d.max() for d in distances) <= NEAR_RADIUS**2:
-        raise ValueError("trusted region does not provide both nearby and distant complete patches")
+        raise ValueError("trusted region does not provide both nearby and distant patches")
     return region
 
 
@@ -163,9 +163,25 @@ def patch_quotas(patches, count):
     return [2*(pairs+(i < extra)) for i in range(count)]
 
 
-def heatmap_error(scores, targets):
-    importance = 1+8*targets
+def heatmap_error(scores, targets, valid):
+    importance = (1+8*targets)*valid
     return (importance*(scores-targets).square()).sum(), importance.sum()
+
+
+def training_patch(volume, origin, point, grid_um, rng=None):
+    point = point-origin
+    if rng is None:
+        image, valid = j.tile_at(volume, origin), j.tile_valid(volume.shape, origin)
+    else:
+        image, point, valid = j.augment_patch(volume, origin, point, rng)
+    return image, j.gaussian(point, grid_um), valid
+
+
+def patch_batch(t, examples, device):
+    inputs, targets, valid = zip(*examples)
+    return (t.from_numpy(np.stack(inputs)).to(device),
+            t.from_numpy(np.stack(targets).astype(np.float32, copy=False)).to(device),
+            t.from_numpy(np.stack(valid)).to(device))
 
 
 def validation_loss(t, weights, head, grids, device, batch_size, check):
@@ -177,10 +193,9 @@ def validation_loss(t, weights, head, grids, device, batch_size, check):
             for start in range(0, len(origins), batch_size):
                 check()
                 batch = origins[start:start+batch_size]
-                inputs = t.from_numpy(np.stack([j.tile_at(volume, o) for o in batch])).to(device)
-                targets = t.from_numpy(np.stack([j.gaussian(point-o, grid_um) for o in batch])
-                                       .astype(np.float32, copy=False)).to(device)
-                error, weight = heatmap_error(j.heatmap(weights, head, inputs), targets)
+                inputs, targets, valid = patch_batch(
+                    t, (training_patch(volume, o, point, grid_um) for o in batch), device)
+                error, weight = heatmap_error(j.heatmap(weights, head, inputs), targets, valid)
                 total += error.item()
                 mass += weight.item()
     return total/mass
@@ -202,7 +217,7 @@ def fine_tune(encoder, acquisitions, epochs, seed, rng, report, check, *, valida
         head[k] = value.to(device).requires_grad_()
     optimizer = t.optim.AdamW([{"params": list(tail.values()), "lr": 1e-4},
                                {"params": list(head.values()), "lr": 1e-3}])
-    batch_size = 4 if device == "cuda" else 1
+    batch_size = 1
     examples = [(a, origin) for a, (_, _, _, origins) in enumerate(acquisitions) for origin in origins]
     count = len(examples)
     for epoch in range(1, epochs+1):
@@ -212,21 +227,19 @@ def fine_tune(encoder, acquisitions, epochs, seed, rng, report, check, *, valida
         next_report = 250
         for start in range(0, count, batch_size):
             check()
-            inputs, targets = [], []
+            patches = []
             batch = order[start:start+batch_size]
             for idx in batch:
                 a, origin = examples[idx]
                 volume, point, grid_um, _ = acquisitions[a]
-                patch, target = j.tile_at(volume, origin), point-origin
-                if rng.random() < .5:
-                    patch, target = j.augment_patch(patch, target, rng)
-                inputs.append(patch)
-                targets.append(j.gaussian(target, grid_um))
-            inputs = t.from_numpy(np.stack(inputs)).to(device)
-            targets = t.from_numpy(np.stack(targets).astype(np.float32, copy=False)).to(device)
+                augmented = training_patch(volume, origin, point, grid_um, rng if rng.random() < .7 else None)
+                if not augmented[2].any():
+                    augmented = training_patch(volume, origin, point, grid_um)
+                patches.append(augmented)
+            inputs, targets, valid = patch_batch(t, patches, device)
             optimizer.zero_grad(set_to_none=True)
             scores = j.heatmap(weights, head, inputs)
-            error, weight = heatmap_error(scores, targets)
+            error, weight = heatmap_error(scores, targets, valid)
             loss = error/weight
             loss.backward()
             t.nn.utils.clip_grad_norm_([*tail.values(), *head.values()], 1., error_if_nonfinite=True)

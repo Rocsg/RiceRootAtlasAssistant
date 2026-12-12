@@ -31,6 +31,38 @@ def two_ellipses():
 
 
 class StakeTests(unittest.TestCase):
+    def test_long_stake_keeps_fine_xy_margin(self):
+        model = dict(nodes=[[0,60,60],[14800,60,60]],radii=[20,20],axes=[[1,0],[0,1]])
+        tex, origin, step = stake.color_mask([model],(14801,120,120),18.2)
+        self.assertEqual(step,(29,1,1))
+        y,x = np.array([60,80])-origin[1:]
+        self.assertEqual(tex[56,y,x+27],255)
+        self.assertEqual(tex[56,y,x+28],0)
+    def test_atlas_color_mask_uses_only_annotated_stake_geometry(self):
+        model = dict(nodes=[[3, 5, 6], [8, 6, 6]], radii=[2, 3],
+                     axes=[[1, 0], [0, 1]], absent_z=[[5, 6]])
+        texture, origin, step = stake.color_mask([model], (12, 14, 14), 100., margin_um=0)
+        self.assertEqual(step, 1)
+        actual = np.zeros((12, 14, 14), dtype=bool)
+        crop = tuple(slice(a, a+n) for a, n in zip(origin, texture.shape))
+        actual[crop] = texture == 255
+        z, y, x = np.ogrid[:12, :14, :14]
+        np.testing.assert_array_equal(actual, stake.inside(model, z, y, x))
+        self.assertFalse(actual[5].any())
+        self.assertFalse(actual[2].any())
+
+    def test_atlas_margin_is_500_um_in_xy_only(self):
+        model = dict(nodes=[[2,20,20],[8,20,20]],radii=[2,3],axes=[[1,0],[0,1]],absent_z=[[4,5]])
+        for voxel, extra in ((100.,5),(50.,10)):
+            texture, origin, step = stake.color_mask([model],(12,48,48),voxel)
+            self.assertEqual(step,1)
+            full = np.zeros((12,48,48),np.uint8)
+            full[tuple(slice(i,i+n) for i,n in zip(origin,texture.shape))] = texture
+            self.assertEqual(full[3,20,23+extra],255)
+            self.assertEqual(full[3,20,24+extra],0)
+            self.assertFalse(full[[1,4,5,9]].any())
+            self.assertFalse(stake.inside(model,3,20,23+extra))
+
     def test_two_ellipses_define_tilt_and_varying_shape(self):
         t = np.arange(6)*np.pi/3
         first = np.c_[np.full(6, 10), 20+4*np.cos(t), 30+8*np.sin(t)]

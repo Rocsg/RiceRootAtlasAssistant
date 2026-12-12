@@ -7,6 +7,7 @@ from scipy.interpolate import PchipInterpolator, make_smoothing_spline
 from scipy.optimize import least_squares
 from scipy.signal import correlate
 
+from . import stake_center
 from .stake_gap import reacquire, record_gaps, trajectory_preview
 from .wizard_profile import phase, timed
 
@@ -238,7 +239,7 @@ def _learned_outline(image, h, segmenter):
 
 
 @timed("stake.segformer")
-def _neural_observe(volume, z, center, radii, predict):
+def _neural_observe(volume, z, center, radii, predict, *, context=False):
     """Propose an ellipse from a local crop without relying on template matching."""
     radius = np.sqrt(np.prod(radii))
     d = (np.arange(49)-24)*(3*radius/49)
@@ -257,9 +258,10 @@ def _neural_observe(volume, z, center, radii, predict):
                                 (coords-lo).transpose(2, 0, 1), order=1, output=np.float32)
     if not np.isfinite(patch).all() or np.ptp(patch[valid]) == 0:
         return None
-    prob = np.asarray(predict(patch, valid))
+    name = "segformer3d" if context else "segformer2d"
+    prob = np.asarray(predict(volume, z, center, radius, valid) if context else predict(patch, valid))
     if prob.shape != patch.shape or not np.isfinite(prob).all() or np.any((prob < 0) | (prob > 1)):
-        raise ValueError("Invalid SegFormer2D stake probability map.")
+        raise ValueError(f"Invalid {name} stake probability map.")
     components, n = ndi.label(prob >= .6)
     if not n:
         return None
@@ -286,7 +288,7 @@ def _neural_observe(volume, z, center, radii, predict):
         return None
     score = float(prob[mask & valid].mean())
     return dict(z=z, center=center+shift, radii=fitted, axes=axes, score=score,
-                confidence=score, coverage=float(agreement), outline_method="segformer2d")
+                confidence=score, coverage=float(agreement), outline_method=name)
 
 
 @timed("stake.spline")
@@ -346,6 +348,7 @@ def _smooth_track(hits, recovered, step, radius):
 
 
 def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmenter=None, rescue=None,
+           context_predictor=None, stabilize_center=False,
            advance=lambda _: None):
     """Return ``(stake.inside-compatible model, diagnostics)`` or raise ValueError.
 
@@ -386,6 +389,19 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
         if progress is not None:
             progress(message)
 
+    def observe_contour(z, example, expected=None, *, reasons=None):
+        if context_predictor is not None and expected is not None:
+            hit = _neural_observe(volume, z, expected, [example.radius]*2, context_predictor, context=True)
+            if hit is not None and np.linalg.norm(hit["center"]-expected) <= .45*example.radius:
+                return hit
+        hit = _observe(volume, z, example, expected, reasons=reasons) if expected is not None else (
+            _observe(volume, z, example, reasons=reasons))
+        if context_predictor is not None and hit is not None and expected is None:
+            refined = _neural_observe(volume, z, hit["center"], hit["radii"], context_predictor, context=True)
+            if refined is not None and np.linalg.norm(refined["center"]-hit["center"]) <= .45*example.radius:
+                return refined
+        return hit
+
     best = None
     singles = []
     observed = {ex.index: {} for ex in examples}
@@ -405,7 +421,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
             hits = observed[ex.index]
             for z in (inward, outer):
                 why = []
-                hit = _observe(volume, z, ex, reasons=why)
+                hit = observe_contour(z, ex, reasons=why)
                 searched += 1
                 advance(.15*searched/(2*len(depths)*len(examples)))
                 if hit is None:
@@ -444,7 +460,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
                 z = seed["z"]+offset
                 if not 0 <= z <= last:
                     continue
-                hit = _observe(volume, z, ex, seed["center"])
+                hit = observe_contour(z, ex, seed["center"])
                 if (hit is not None
                         and np.linalg.norm(hit["center"]-seed["center"]) <= .25*ex.radius
                         and np.max(np.abs(np.log(np.sort(hit["radii"]) /
@@ -457,7 +473,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
             if z is not None:
                 seeds = []
                 for ex in examples:
-                    hit = _observe(volume, z, ex)
+                    hit = observe_contour(z, ex)
                     if hit is not None:
                         singles.append((hit["confidence"], ex, hit))
                         seeds.append((ex, hit))
@@ -506,7 +522,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
                 report(f"Following {ex.material}: Z={z}, target Z={end}.")
                 last_reported = z
             why = []
-            hit = hits.get(z) or _observe(volume, z, ex, predicted, reasons=why)
+            hit = hits.get(z) or observe_contour(z, ex, predicted, reasons=why)
             if hit is None or np.linalg.norm(hit["center"]-predicted) > ex.radius:
                 sign = 1 if dz > 0 else -1
                 resumed = False
@@ -520,7 +536,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
                     confirmations = []
                     for target in (retry, confirm):
                         expected = previous["center"]+velocity*(target-previous["z"])
-                        found = hits.get(target) or _observe(volume, target, ex, expected, reasons=[])
+                        found = hits.get(target) or observe_contour(target, ex, expected, reasons=[])
                         if (found is None or found["confidence"] < .60
                                 or np.linalg.norm(found["center"]-expected) > .45*ex.radius
                                 or np.max(np.abs(np.log(np.sort(found["radii"]) /
@@ -542,7 +558,7 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
                     continue
                 stations = {}
                 def observe(at, expected):
-                    found = hits.get(at) or _observe(volume, at, ex, expected, reasons=[])
+                    found = hits.get(at) or observe_contour(at, ex, expected, reasons=[])
                     if (found is None or found["confidence"] < .60
                             or np.linalg.norm(found["center"]-expected) > .65*ex.radius
                             or np.max(np.abs(np.log(np.sort(found["radii"]) /
@@ -607,18 +623,22 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
         from .stake_circle import follow
         circular_gaps, circular_previews = [], []
         def rescue_center(z, expected, radius):
-            found = _neural_observe(volume, z, expected, [radius]*2, rescue)
+            found = _neural_observe(volume, z, expected, [radius]*2, context_predictor or rescue,
+                                    context=context_predictor is not None)
             return None if found is None else found["center"]
 
         tracked = follow(volume, first, second, ex.radius, progress=report,
                          voxel_um=voxel_um, gaps=circular_gaps, previews=circular_previews,
                          spacing=step,
-                         rescue=rescue_center if rescue is not None else None,
+                         rescue=rescue_center if rescue is not None or context_predictor is not None else None,
                          advance=lambda fraction: advance(.65+.2*fraction))
         if tracked is not None:
             radius, points = tracked
             axes = [[1., 0.], [0., 1.]]
-            nodes = [[int(z), *center.tolist()] for z, center in points]
+            zz, centers = zip(*points)
+            if stabilize_center:
+                centers = stake_center.stabilize(zz, centers, voxel_um)
+            nodes = [[int(z), *center.tolist()] for z, center in zip(zz, centers)]
             ellipses = [dict(z=z, axes=axes, radii=[radius+margin_um/voxel_um]*2)
                         for z, _ in points]
             lo, hi = nodes[0][0], nodes[-1][0]
@@ -659,7 +679,8 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
         diag["notes"].append("Clipped circular contours use the template's nominal radius; "
                              "verify the diameter and nearby roots before confirming.")
     for i, (z, h) in enumerate(sorted(hits.items()), 1):
-        h["learned"] = segmenter is not None and _learned_outline(volume[z], h, segmenter)
+        h["learned"] = (h["outline_method"] != "segformer3d" and segmenter is not None
+                        and _learned_outline(volume[z], h, segmenter))
         diag["observations"].append({k: h[k] for k in
                                      ("z", "score", "coverage", "confidence", "learned", "outline_method")})
         advance(.85+.12*i/len(hits))
@@ -686,7 +707,13 @@ def detect(volume, voxel_um, templates, *, margin_um=0., progress=None, segmente
     diag["confidence"] = min(h["confidence"] for h in accepted.values())
     diag.setdefault("review_z", reconstructed[0] if reconstructed else
                     min(accepted, key=lambda z: accepted[z]["confidence"]))
-    nodes = [[z, *center.tolist()] for z, center, _, _ in geometry]
+    zz, centers, _, _ = zip(*geometry)
+    if stabilize_center:
+        centers = stake_center.stabilize(zz, centers, voxel_um,
+                                         [accepted[z]["confidence"] if z in accepted else .25 for z in zz])
+        report(f"Stabilized the automatic centerline with a {stake_center.MIN_RADIUS_UM/1000:g} mm "
+               "discrete curvature radius limit.")
+    nodes = [[z, *center.tolist()] for z, center in zip(zz, centers)]
     ellipses = [dict(z=z, radii=(radii+margin_um/voxel_um).tolist(), axes=axes.tolist())
                 for z, _, radii, axes in geometry]
     record_gaps(diag, [p for p in gaps if all(k in hits for k in p)], previews, nodes, report)

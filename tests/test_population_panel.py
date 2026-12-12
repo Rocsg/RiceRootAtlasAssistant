@@ -8,7 +8,7 @@ import numpy as np
 import tifffile
 from qtpy.QtCore import Qt
 from qtpy.QtGui import QImage
-from qtpy.QtWidgets import QApplication, QDialog
+from qtpy.QtWidgets import QApplication, QDialog, QListWidget
 
 from rice_root_atlas_assistant import population_panel as ui
 from rice_root_atlas_assistant.population import add_plant, create_population, read_population
@@ -39,11 +39,33 @@ class PopulationPanelTests(unittest.TestCase):
         self.addCleanup(panel.close)
         return panel
 
+    def test_protocol_picker_and_batch_fill(self):
+        dialog = ui._Descriptors(None, [self.tiff, self.root / "other.tif"])
+        self.addCleanup(dialog.close)
+        table, col = dialog.table, dialog.protocol_col
+        index = table.model().index(0, col)
+        delegate = table.itemDelegateForColumn(col)
+        editor = delegate.createEditor(dialog, None, index)
+        delegate.setEditorData(editor, index)
+        self.assertEqual(editor.currentText(), "")
+        self.assertIn("72 hours", editor.itemData(editor.findText("HOLLOW DYNAMIC"), Qt.ToolTipRole))
+        self.assertGreaterEqual(editor.findText("TILLER-MAZE"), 0)
+        editor.setCurrentIndex(editor.findText("TILLER-MAZE"))
+        delegate.setModelData(editor, table.model(), index)
+        table.setCurrentCell(0, col)
+        dialog.fill_column()
+        self.assertIn("conducting tissues", table.item(1, col).toolTip())
+        self.assertIn("leaf sheath", table.item(1, col).toolTip())
+        self.assertEqual([meta["protocol"] for _, _, meta in dialog.records()], ["TILLER-MAZE"] * 2)
+
     def test_population_cards_fit_two_or_three_per_row(self):
         for plant_id in ("A", "B", "C", "D"):
             self.add(plant_id)
         panel = self.panel()
         panel.show()
+        cards = panel.cards
+        self.assertGreaterEqual(cards.sizeHint().height(), 1.5 * QListWidget.sizeHint(cards).height())
+        self.assertGreaterEqual(cards.viewport().height(), cards.visualItemRect(cards.item(0)).height())
         for width, columns in ((410, 2), (590, 3), (410, 2)):
             with self.subTest(width=width):
                 panel.resize(width, 650)
@@ -65,6 +87,9 @@ class PopulationPanelTests(unittest.TestCase):
         with patch.object(tifffile, "TiffFile", side_effect=AssertionError("dashboard loaded a TIFF")):
             panel = self.panel()
             self.assertIn("Aerenchyma 0/3", panel.cards.item(0).text())
+            columns = panel.cards.item(0).data(ui._CardDelegate.role)
+            self.assertEqual([col[0] for col in columns], ["Tut.", "T0", "T.St.", "Jon.", "Rac.", "Anato"])
+            self.assertIn("TillerStart", panel.cards.item(0).toolTip())
             panel.sort.setCurrentIndex(panel.sort.findData("genotype"))
             self.assertEqual(panel.cards.item(0).data(Qt.UserRole), "B")
             panel.field.setCurrentIndex(panel.field.findData("genotype"))

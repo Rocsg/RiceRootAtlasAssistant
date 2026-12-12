@@ -182,12 +182,16 @@ class StoneMask:
     def __init__(self, runs):
         self.runs = np.asarray(sorted(runs), dtype=int).reshape(-1, 4)
 
-    def slice_coverage(self, z, shape, stride):
+    def slice_coverage(self, z, shape, stride, *, origin=(0, 0)):
         """Mark every display pixel whose native footprint touches a masked run."""
         hit = np.zeros(shape, dtype=bool)
         begin, end = self.runs[:, 0].searchsorted([z, z+1])
+        oy, ox = origin
         for _, y, x0, x1 in self.runs[begin:end]:
-            hit[y//stride, x0//stride:(x1-1)//stride+1] = True
+            row = (y-oy)//stride
+            start, end = max(0, (x0-ox)//stride), min(shape[1], (x1-1-ox)//stride+1)
+            if 0 <= row < shape[0] and start < end:
+                hit[row, start:end] = True
         return hit
 
     def apply(self, out, axes, noise):

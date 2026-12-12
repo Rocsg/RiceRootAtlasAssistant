@@ -10,6 +10,15 @@ from rice_root_atlas_assistant.training_events import TrainingDetail
 
 @unittest.skipUnless(find_spec("torch"), "PyTorch is optional")
 class ValidationLossTests(unittest.TestCase):
+    def test_junction_validation_loss_excludes_padding(self):
+        import torch
+
+        scores = torch.tensor([.5, 1.])
+        targets = torch.tensor([0., 1.])
+        error, weight = junction.heatmap_error(scores, targets, torch.tensor([True, False]))
+        self.assertAlmostEqual(error.item(), .25)
+        self.assertEqual(weight.item(), 1.)
+
     def test_junction_logs_validation_loss_each_epoch(self):
         import torch
 
@@ -21,12 +30,13 @@ class ValidationLossTests(unittest.TestCase):
 
         def heatmap(weights, head, inputs):
             modes.append(torch.is_grad_enabled())
-            return head["out.bias"].expand(len(inputs), 1)
+            return head["out.bias"].expand(len(inputs), 1, 1, 1)
 
         with patch.object(junction.j, "HEAD_SHAPES", {"out.bias": (1,)}), \
                 patch.object(junction.j, "PATCH", 2), \
-                patch.object(junction.j, "gaussian", return_value=np.ones(1, np.float32)), \
-                patch.object(junction.j, "augment_patch", side_effect=lambda image, point, rng: (image, point)), \
+                patch.object(junction.j, "gaussian", return_value=np.ones((1,)*3, np.float32)), \
+                patch.object(junction.j, "augment_patch",
+                             side_effect=lambda image, origin, point, rng: (image, point, np.ones((1,)*3, bool))), \
                 patch.object(junction.j, "heatmap", side_effect=heatmap), \
                 patch.object(junction.j.net, "_backend", return_value=("cpu",)), \
                 patch.object(junction.j.net, "_TAIL", ()), \

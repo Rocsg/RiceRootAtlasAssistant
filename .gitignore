@@ -11,3 +11,18 @@ dist/
 *.pth
 *.safetensors
 .env
+
+# Local deployment notes and personal VNC connection tables
+/README_USAGE_PHENODRONE.md
+/MODE_EMPLOI_MISE_EN_PLACE_VNC.md
+/README_CODE_PHENODRONE.md
+/README_SSD_PHENODRONE.md
+/.rraa-admin.json
+/tools/phenodrone*
+/tools/*turbovnc*
+/tools/install-phenodrone-disks.sh
+/tools/rice-root-atlas-assistant-phenodrone.desktop
+/tools/rraa-disk-pilot.desktop
+/tests/test_phenodrone_backup.py
+/BILAN_CONSOLIDATION_XRAY.*
+/CHAT-NAPARI-*.md

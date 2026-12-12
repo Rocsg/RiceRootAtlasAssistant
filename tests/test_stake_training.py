@@ -10,9 +10,9 @@ from uuid import uuid4
 import numpy as np
 import tifffile
 
-from rice_root_atlas_assistant import shared_model, stake_examples as ex, stake_training as lib
+from rice_root_atlas_assistant import shared_model, stake, stake_examples as ex, stake_training as lib
 from rice_root_atlas_assistant.population import create_population, POPULATION
-from rice_root_atlas_assistant.project import write_project, MANIFEST
+from rice_root_atlas_assistant.project import read_project, write_project, MANIFEST
 
 
 def annotation(zs=(1, 7), **extra):
@@ -51,6 +51,29 @@ class StakeTrainingTests(unittest.TestCase):
             self.index["plants"].append(dict(id=str(i), project=plant.name, metadata={}))
         (self.pop/POPULATION).write_text(json.dumps(self.index))
         return shared_model.register(self.pop, self.library)
+
+    def test_absence_survives_reload_excludes_mask_and_training_context(self):
+        absent = stake.update_absent_ranges([[2, 3]], 4, 5, absent=True)
+        absent = stake.update_absent_ranges(absent, 2, 2, absent=False)
+        self.assertEqual(absent, [[3, 5]])
+        marks = dict(missing=[4], present=[2, 6], fixed=[])
+        project = self.project("plant", [annotation((1, 4, 7), origin="wizard",
+                                                   validated=True, absent_z=absent, absence_marks=marks)])
+        model = read_project(project)["tuteurs"][0]
+        self.assertEqual(model["absent_z"], [[3, 5]])
+        self.assertEqual(model["absence_marks"], marks)
+        np.testing.assert_array_equal(stake.inside(model, np.arange(1, 8), 18, 19),
+                                      [True, True, False, False, False, True, True])
+        self.assertEqual([z for z, *_ in ex.sections(model)], [1, 7])
+        planes = []
+
+        def plane(z):
+            planes.append(z)
+            return np.full((39, 39), z, dtype=np.float32)
+
+        block = ex.context_patch(plane, (9, 39, 39), 1, [18, 19], [1, 1], 1, absent_z=absent)
+        self.assertEqual(planes, [0, 1, 2])
+        self.assertEqual(block[-1, 24, 24], 2.)
 
     def test_one_click_trains_segformer_and_activates(self):
         stop, report = Event(), Mock()

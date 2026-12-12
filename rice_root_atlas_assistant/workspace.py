@@ -3,16 +3,20 @@ from pathlib import Path
 
 import napari
 from qtpy.QtCore import Qt
-from qtpy.QtWidgets import (QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton,
+from qtpy.QtWidgets import (QDialog, QFileDialog, QInputDialog, QLabel, QMessageBox, QPushButton,
                             QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from .population import POPULATION, create_population, read_population, relocate_tiff, source_allowed
 from .population_panel import PopulationPanel, _Descriptors, cache_thumbnail
-from .population_scan import scan_experiment, acquisition_groups, create_linked_atlas
+from .population_scan import plan_experiment, scan_selected, acquisition_groups, create_linked_atlas
+from .import_review import ImportReview
 from .project import MANIFEST, read_project
+from .protocols import CATALOG
 from .widget import Assistant, DEBUG_PROJECT
 from . import shared_model
 from .shared_panel import SharedPanel
+from .disk_panel import DiskPanel
+from . import admin
 
 
 class Workspace(QWidget):
@@ -30,7 +34,7 @@ class Workspace(QWidget):
         self.back.clicked.connect(lambda: self.run(self.go_back))
         layout.addWidget(self.back)
         self.back.hide()
-        self.home_button = QPushButton("Close plant and return to populations")
+        self.home_button = QPushButton("Close plant and return to data")
         self.home_button.clicked.connect(lambda: self.run(self.leave_population))
         layout.addWidget(self.home_button)
         self.home_button.hide()
@@ -47,8 +51,12 @@ class Workspace(QWidget):
         self.home = QWidget()
         home = QVBoxLayout(self.home)
         home.addWidget(QLabel("Root atlas · plant or population"))
+        if admin.is_admin():
+            manage = QPushButton("Administrator actions…")
+            manage.clicked.connect(lambda: self.run(self.administrator_actions))
+            home.addWidget(manage)
         for label, fn in [
-                ("Open a project…", self.show_project_catalogue),
+                ("Browse shared data…", self.show_project_catalogue),
                 ("3D driving license", self.open_driving_license),
                 ("Shared model…", self.manage_shared),
                 ("Create a plant from a TIFF…", lambda: self.start_editor(lambda e: e.open_image())),
@@ -65,10 +73,13 @@ class Workspace(QWidget):
 
         self.project_catalogue = QWidget()
         catalogue = QVBoxLayout(self.project_catalogue)
+        self.disk_panel = DiskPanel(self.project_catalogue, open_project=self.open_disk_plant,
+                                    open_population=self.show_population)
+        catalogue.addWidget(self.disk_panel, 5)
         catalogue.addWidget(QLabel("Populations registered for shared training"))
         self.registered_populations = QScrollArea()
         self.registered_populations.setWidgetResizable(True)
-        catalogue.addWidget(self.registered_populations)
+        catalogue.addWidget(self.registered_populations, 1)
         browse = QPushButton("Open another project…")
         browse.clicked.connect(lambda: self.run(self.open_dialog))
         catalogue.addWidget(browse)
@@ -98,7 +109,9 @@ class Workspace(QWidget):
         if filename:
             self.open_manifest(Path(filename))
 
-    def show_project_catalogue(self):
+    def show_project_catalogue(self, *, returning=False):
+        if not returning:
+            self.disk_panel.refresh()
         records = shared_model.catalogue(shared_model.library_folder())
         listing = QWidget()
         rows = QVBoxLayout(listing)
@@ -144,7 +157,7 @@ class Workspace(QWidget):
         self.population = folder
         self.pages.addWidget(panel)
         self.pages.setCurrentWidget(panel)
-        self.back.setText("Back to populations")
+        self.back.setText("Back to data")
         self.context.setText(f"Population: {folder.name}")
         self.context.show()
         self.back.show()
@@ -154,12 +167,48 @@ class Workspace(QWidget):
     def manage_shared(self):
         SharedPanel(self, current=self.population).exec_()
 
+    def administrator_actions(self):
+        admin.require_admin()
+        from .vocabulary_editor import VocabularyEditor
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Administrator actions")
+        layout = QVBoxLayout(dialog)
+        train = QPushButton("Train shared models…")
+        train.clicked.connect(lambda: self.run(self.manage_shared))
+        layout.addWidget(train)
+        def edit():
+            window = QDialog(dialog)
+            window.setWindowTitle("Edit vocabulary")
+            QVBoxLayout(window).addWidget(VocabularyEditor())
+            window.resize(900, 500)
+            window.exec_()
+        vocabulary = QPushButton("Edit vocabulary…")
+        vocabulary.clicked.connect(lambda: self.run(edit))
+        layout.addWidget(vocabulary)
+        dialog.exec_()
+
+    def review_import(self, folder):
+        plan = plan_experiment(folder)
+        excluded = []
+        if plan.needs_review:
+            dialog = ImportReview(plan, self)
+            if dialog.exec_() != QDialog.Accepted:
+                return None
+            excluded = dialog.excluded()
+            if "." in excluded:
+                return None
+        entries, issues = scan_selected(plan, excluded)
+        return entries, issues, excluded
+
     def new_linked_atlas(self):
         name = QFileDialog.getExistingDirectory(self, "Images folder containing the plants")
         if not name:
             return
         images = Path(name).resolve()
-        entries, issues = scan_experiment(images)
+        reviewed = self.review_import(images)
+        if reviewed is None:
+            return
+        entries, issues, excluded = reviewed
         if issues:
             raise ValueError("Review acquisitions before importing:\n" + "\n".join(issues))
         groups = acquisition_groups(images, entries)
@@ -167,6 +216,9 @@ class Workspace(QWidget):
             raise ValueError("No acquisitions found.")
         dest = self.choose_atlas_destination(images)
         if dest is None:
+            return
+        protocol = self.choose_folder_protocol()
+        if protocol is None:
             return
         plan = "\n".join(f"{plant}  ·  {role} : {entry.source.relative_to(images)}"
                          for plant, roles in groups.items() for role, entry in roles.items())
@@ -178,8 +230,17 @@ class Workspace(QWidget):
         msg.setStandardButtons(QMessageBox.Ok | QMessageBox.Cancel)
         msg.setDefaultButton(QMessageBox.Cancel)
         if msg.exec_() == QMessageBox.Ok:
-            create_linked_atlas(images, dest, groups)
+            create_linked_atlas(images, dest, groups, protocol=protocol, excluded_folders=excluded)
             self.show_population(dest)
+
+    def choose_folder_protocol(self):
+        later = "Not specified (set later)"
+        value, ok = QInputDialog.getItem(self, "Folder protocol",
+            "Protocol for all imported plants (editable later in Descriptors…):",
+            [later, *CATALOG], 0, False)
+        if not ok:
+            return None
+        return "" if value == later else value
 
     def choose_atlas_destination(self, images):
         name, ok = QInputDialog.getText(self, "Atlas destination",
@@ -195,7 +256,10 @@ class Workspace(QWidget):
         if not name:
             return
         folder = Path(name).resolve()
-        entries, issues = scan_experiment(folder)
+        reviewed = self.review_import(folder)
+        if reviewed is None:
+            return
+        entries, issues, excluded = reviewed
         if issues or not entries:
             msg = QMessageBox(self)
             msg.setWindowTitle("Population scan")
@@ -207,9 +271,12 @@ class Workspace(QWidget):
             dest = self.choose_atlas_destination(folder)
             if dest is None:
                 return
-            dialog = _Descriptors(self, scan=entries, folder=folder, destination=dest)
+            protocol = self.choose_folder_protocol()
+            if protocol is None:
+                return
+            dialog = _Descriptors(self, scan=entries, folder=folder, destination=dest, protocol=protocol)
             if dialog.exec_() == dialog.Accepted:
-                create_population(dest, images=folder)
+                create_population(dest, images=folder, excluded_folders=excluded)
                 self.show_population(dest)
                 self.dashboard.import_records(dialog.records())
 
@@ -225,6 +292,11 @@ class Workspace(QWidget):
             except ValueError as exc:
                 raise ValueError("Enter a finite number or leave the reference blank.") from exc
             set_reference_threshold(self.population, value)
+
+    def open_disk_plant(self, folder):
+        self.open_plant(folder)
+        if self.editor is not None and self.editor.project == folder:
+            return self.editor
 
     def open_plant(self, folder):
         if self.editor is not None and Path(folder).resolve() == self.editor.project.resolve():
@@ -341,9 +413,9 @@ class Workspace(QWidget):
         self.home_button.hide()
 
     def editor_back_label(self):
-        if self.dashboard is not None:
-            return "Back to population"
-        return "Back to projects" if self.standalone_return is self.project_catalogue else "Back to home"
+        if self.dashboard is not None or self.standalone_return is self.project_catalogue:
+            return "Back to data"
+        return "Back to home"
 
     def leave_population(self):
         if self.editor is not None:
@@ -377,10 +449,10 @@ class Workspace(QWidget):
             self.remove_editor(editor)
             self.editor = None
             if self.standalone_return is self.project_catalogue:
-                self.show_project_catalogue()
+                self.show_project_catalogue(returning=True)
                 return
         elif self.dashboard is not None:
-            self.show_project_catalogue()
+            self.show_project_catalogue(returning=self.disk_panel.tree.topLevelItemCount() > 0)
             self.pages.removeWidget(self.dashboard)
             self.dashboard.deleteLater()
             self.dashboard = self.population = None

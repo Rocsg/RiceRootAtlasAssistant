@@ -14,14 +14,14 @@ from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QDialog, QDoubleSpinBox, QWidget
 
 from rice_root_atlas_assistant.stake import geometry_at, interpolate_corrections
-from rice_root_atlas_assistant.stake_ellipse_editor import EllipseHandles
+from rice_root_atlas_assistant.stake_ellipse_editor import EllipseHandles, NapariSlicePan, StakePreview
 from rice_root_atlas_assistant.wizard_panel import PlantWizard
 
 
-def scroll(widget, ticks):
+def scroll(widget, ticks, modifier=Qt.NoModifier):
     p = QPointF(widget.rect().center())
     QApplication.sendEvent(widget, QWheelEvent(p, p, QPoint(), QPoint(0, 120*ticks),
-                                              Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False))
+                                              Qt.NoButton, modifier, Qt.NoScrollPhase, False))
 
 
 def pan(widget, start, delta, *, space=False):
@@ -38,6 +38,41 @@ class EllipseEditorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_stake_preview_separates_wheel_zoom_slice_and_middle_drag(self):
+        widget = StakePreview()
+        self.addCleanup(widget.close)
+        zoom, slices, moved = Mock(), Mock(), Mock()
+        widget.zoomed.connect(zoom)
+        widget.control_scrolled.connect(slices)
+        widget.panned.connect(moved)
+        scroll(widget, 1)
+        scroll(widget, -2, Qt.ControlModifier)
+        zoom.assert_called_once_with(1.)
+        slices.assert_called_once_with(-2.)
+        QTest.mousePress(widget, Qt.MiddleButton, pos=QPoint(15, 25))
+        QTest.mouseRelease(widget, Qt.MiddleButton, pos=QPoint(45, 50))
+        moved.assert_called_once_with(25., 30.)
+        self.assertIsNone(widget.pan_pointer)
+
+    def test_middle_drag_pans_napari_xy_without_changing_z(self):
+        native = QWidget()
+        self.addCleanup(native.close)
+        canvas = SimpleNamespace(native=native, view=None,
+                                 _map_canvas2world=lambda xy, _: (0, xy[1]*.5, xy[0]*.5))
+        scene = SimpleNamespace(dims=SimpleNamespace(ndisplay=2),
+                                camera=SimpleNamespace(center=(123., 80., 70.)))
+        gesture = NapariSlicePan(canvas, scene)
+        QTest.mousePress(native, Qt.MiddleButton, pos=QPoint(15, 25))
+        QTest.mouseRelease(native, Qt.MiddleButton, pos=QPoint(45, 50))
+        self.assertEqual(scene.camera.center, (123., 67.5, 55.))
+        self.assertIsNone(gesture.pointer)
+        QTest.keyPress(native, Qt.Key_Space)
+        QTest.mousePress(native, Qt.LeftButton, pos=QPoint(15, 25))
+        QTest.mouseRelease(native, Qt.LeftButton, pos=QPoint(45, 50))
+        QTest.keyRelease(native, Qt.Key_Space)
+        self.assertEqual(scene.camera.center, (123., 55., 40.))
+        self.assertFalse(gesture.space_held)
 
     def test_drag_all_four_radius_handles_and_move_centre_near_image_edge(self):
         widget = EllipseHandles(np.zeros((40, 50)), [5, 6], [8, 10], (0, 1), 100)
@@ -105,6 +140,7 @@ class EllipseEditorTests(unittest.TestCase):
 
     def test_editing_cyan_extends_proposal_from_orange_boundary(self):
         editor = QWidget()
+        editor.stakes = []
         editor.project = Path("test-project")
         editor.source = Path("scan.tif")
         editor.volume = np.zeros((51, 60, 60), dtype=np.uint8)
@@ -156,6 +192,7 @@ class EllipseEditorTests(unittest.TestCase):
 
     def test_failed_detection_can_start_a_mask_in_editor_and_zoom(self):
         editor = QWidget()
+        editor.stakes = []
         editor.project = Path("test-project")
         editor.source = Path("scan.tif")
         plane = np.broadcast_to(np.arange(80, dtype=np.uint8), (60, 80))

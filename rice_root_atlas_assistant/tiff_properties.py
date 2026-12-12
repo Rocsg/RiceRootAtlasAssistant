@@ -1,5 +1,9 @@
 """Physical sampling recorded in TIFF/ImageJ headers, without loading pixels."""
 import math
+import logging
+import struct
+from contextlib import contextmanager
+from pathlib import Path
 from xml.etree import ElementTree
 
 import tifffile
@@ -26,8 +30,47 @@ def _positive(value):
     return number if number > 0 and math.isfinite(number) else None
 
 
+def _reconstruction_sizes(path, shape):
+    named = path.stem + "_unireconstruction.xml"
+    candidates = [p for p in (path.with_name(named), path.parent / "Z_Metadata" / named,
+                               path.parent.parent / "Z_Metadata" / named) if p.is_file()]
+    if not candidates:
+        generic = path.with_name("unireconstruction.xml")
+        if not generic.is_file():
+            return {}
+        if any(p != path and p.suffix.lower() in (".tif", ".tiff") for p in path.parent.iterdir()):
+            raise ValueError(f"Ambiguous {generic}: multiple TIFFs. Use an acquisition-named XML.")
+        candidates = [generic]
+    if len(candidates) != 1:
+        raise ValueError(f"Multiple reconstruction XML files match {path.name}.")
+    root = ElementTree.parse(candidates[0]).getroot()
+    volume = root.find("./conebeam/volume")
+    node = volume.find("voxelSize") if volume is not None else None
+    if root.tag != "unireconstruction" or node is None:
+        raise ValueError(f"Missing reconstructed volume voxelSize in {candidates[0]}.")
+    scale = _unit(node.get("unit", "mm"))
+    sizes = {axis: _positive(node.get(axis.upper())) for axis in "xyz"}
+    if scale is None or any(v is None or _positive(v * scale) is None for v in sizes.values()):
+        raise ValueError(f"Invalid reconstruction voxel size in {candidates[0]}.")
+    if len(set(sizes.values())) != 1:
+        dims = volume.find("size")
+        if dims is None or tuple(dims.get(axis) for axis in "ZYX") != tuple(map(str, shape)):
+            raise ValueError(f"Cannot map anisotropic reconstruction axes to {path.name}.")
+    return {axis: v * scale for axis, v in sizes.items()}
+
+
+@contextmanager
+def open_tiff(path):
+    try:
+        with tifffile.TiffFile(path) as tif:
+            yield tif
+    except (tifffile.TiffFileError, struct.error, EOFError) as exc:
+        # Older tifffile versions do not derive TiffFileError from ValueError.
+        raise ValueError(f"Invalid TIFF: {exc}") from exc
+
+
 def voxel_size_um(path):
-    with tifffile.TiffFile(path) as tif:
+    with open_tiff(path) as tif:
         ij = tif.imagej_metadata or {}
         ij_scale = _unit(ij.get("unit", ""))
         tags = tif.pages[0].tags
@@ -56,6 +99,14 @@ def voxel_size_um(path):
                     size = _positive(pixels.get(f"PhysicalSize{axis}"))
                     if size is not None and scale is not None:
                         sizes[axis.lower()] = size*scale
+        if len(sizes) < 3 and tif.series[0].axes in ("ZYX", "QYX", "IYX"):
+            try:
+                extra = _reconstruction_sizes(Path(path), tif.series[0].shape)
+                if extra and any(not math.isclose(extra[k], v, rel_tol=.001) for k, v in sizes.items()):
+                    raise ValueError("Reconstruction and TIFF voxel sizes disagree.")
+                sizes = {**extra, **sizes}
+            except (OSError, ValueError, ElementTree.ParseError) as exc:
+                logging.getLogger(__name__).warning("Ignoring reconstruction metadata for %s: %s", path, exc)
         return sizes
 
 

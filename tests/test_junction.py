@@ -35,8 +35,8 @@ class JunctionTests(unittest.TestCase):
         mask = dict(nodes=[[0, 20, 20], [40, 20, 20]], axes=np.eye(2).tolist(), radii=[6, 6])
         original = vol.copy()
         grid = j.coarse_volume(vol, 25., [mask], None, lambda _: None)
-        self.assertEqual(grid.shape, (11, 11, 12))
-        self.assertLess(grid[5, 5, 5], grid[5, 5, 1])
+        self.assertEqual(grid.shape, (7, 8, 8))
+        self.assertLess(grid[3, 3, 3], grid[3, 3, 1])
         np.testing.assert_array_equal(vol, original)
 
     def test_training_applies_saved_mask_even_with_display_disabled(self):
@@ -48,9 +48,9 @@ class JunctionTests(unittest.TestCase):
             source = Path(folder)/"plant.tif"
             tifffile.imwrite(source, vol, photometric="minisblack")
             grid, point, pitch = training.load_grid(source, state, z_grid=slice(2, 9))
-            self.assertLess(grid[3, 5, 5], grid[3, 5, 1])
-            np.testing.assert_array_equal(point, [3, 5, 5])
-            self.assertEqual(pitch, 100.)
+            self.assertLess(grid[1, 3, 3], grid[1, 3, 1])
+            np.testing.assert_allclose(point, [4/3, 10/3, 10/3])
+            self.assertEqual(pitch, 150.)
             np.testing.assert_array_equal(tifffile.imread(source), vol)
 
     def test_fractional_resampling_uses_the_same_physical_positions(self):
@@ -61,46 +61,47 @@ class JunctionTests(unittest.TestCase):
             # Fix the normalization bounds so this checks physical intensities directly.
             with patch.object(j.np, "percentile", return_value=(0., 6000.)):
                 grid = j.coarse_volume(volume, pitch, [], None, lambda _: None)
-            self.assertEqual(grid.shape, (11,)*3)
+            self.assertEqual(grid.shape, (7,)*3)
             grids.append(grid[1:-1, 1:-1, 1:-1])
         np.testing.assert_allclose(grids[0], grids[1], atol=1e-6)
         np.testing.assert_allclose(grids[0], grids[2], atol=1e-6)
 
     def test_augmentation_moves_image_and_label_together(self):
-        axis = np.arange(64)
+        axis = np.arange(j.PATCH)
         point = np.array([39, 21, 27])
         dist = sum((a-p)**2 for a, p in zip(np.ix_(axis, axis, axis), point))
         vol = np.exp(-dist/16).astype(np.float32)
-        patch, target = j.augment_patch(vol, point, np.random.default_rng(42))
-        self.assertEqual(patch.shape, (64,)*3)
+        patch, target, valid = j.augment_patch(vol, np.zeros(3), point, np.random.default_rng(42))
+        self.assertEqual(patch.shape, (96,)*3)
+        self.assertEqual(valid.shape, (24,)*3)
         self.assertLess(np.linalg.norm(np.array(np.unravel_index(patch.argmax(), patch.shape))-target), 1)
         heat = j.gaussian([12, 20, 32], 50.)
-        self.assertEqual(heat.shape, (16,)*3)
+        self.assertEqual(heat.shape, (24,)*3)
         self.assertEqual(heat[3, 5, 8], 1)
         self.assertAlmostEqual(heat[13, 5, 8], np.exp(-.5), places=6)
 
     def test_training_region_uses_validated_span_without_fixed_z_margin(self):
-        state = dict(shape=[2000, 640, 640], talles=[[945, 320, 320]], spline_settings_um=[20.])
+        state = dict(shape=[2000, 640, 640], talles=[[530, 320, 320]], spline_settings_um=[20.])
         def mask(lo, hi, **fields):
             return dict(nodes=[[lo, 20, 20], [hi, 20, 20]],
                         ellipses=[dict(z=lo), dict(z=hi)], **fields)
 
         with self.assertRaisesRegex(ValueError, "no saved stake mask"):
             training.training_region(state)
-        manual = mask(700, 1253)
-        self.assertEqual(training.training_region(dict(state, tuteurs=[manual])), slice(141, 251))
+        manual = mask(400, 1800)
+        self.assertEqual(training.training_region(dict(state, tuteurs=[manual])), slice(54, 240))
         with self.assertRaisesRegex(ValueError, "annotated centre"):
-            training.training_region(dict(state, tuteurs=[manual], talles=[[1300, 320, 320]]))
+            training.training_region(dict(state, tuteurs=[manual], talles=[[1900, 320, 320]]))
         with self.assertRaisesRegex(ValueError, "neither"):
             training.training_region(dict(state, tuteurs=[mask(0, 1999, origin="wizard")]))
         wizard = mask(0, 1999, origin="wizard", validated=True)
-        self.assertEqual(training.training_region(dict(state, tuteurs=[wizard])), slice(1, 400))
+        self.assertEqual(training.training_region(dict(state, tuteurs=[wizard])), slice(1, 267))
         self.assertEqual(training.training_region(
-            dict(state, talles=[[1829, 320, 320]], tuteurs=[wizard])), slice(1, 400))
-        self.assertEqual(training.training_region(dict(state, tuteurs=[wizard, manual])), slice(141, 251))
+            dict(state, talles=[[1829, 320, 320]], tuteurs=[wizard])), slice(1, 267))
+        self.assertEqual(training.training_region(dict(state, tuteurs=[wizard, manual])), slice(54, 240))
 
     def test_sampling_balances_complete_nearby_and_distant_patches(self):
-        shape = np.array([170, 125, 111])
+        shape = np.array([260, 125, 111])
         point = np.array([72, 53, 56])
         near, far = training.sample_origins(shape, point, 1000, np.random.default_rng(42))
         for origins in near, far:
@@ -111,6 +112,40 @@ class JunctionTests(unittest.TestCase):
         self.assertTrue(np.all(np.linalg.norm(near+mid-point, axis=1) <= training.NEAR_RADIUS))
         self.assertTrue(np.all(np.linalg.norm(far+mid-point, axis=1) > training.NEAR_RADIUS))
         self.assertEqual(np.count_nonzero(np.all(np.abs(near+mid-point) <= mid, axis=1)), 250)
+
+    def test_padding_is_zero_and_outside_scores_cannot_win(self):
+        volume = np.ones((100, 21, 17), np.float32)
+        origin = np.zeros(3, dtype=int)
+        tile = j.tile_at(volume, origin)
+        valid = j.tile_valid(volume.shape, origin)
+        self.assertEqual(tile.shape, (96,)*3)
+        self.assertEqual(valid.sum(), 24*6*5)
+        self.assertTrue(np.all(tile[::4, ::4, ::4][~valid] == 0))
+        near, far = training.sample_origins((240, 21, 17), [41, 12, 8], 32, np.random.default_rng(42))
+        self.assertTrue(np.all(np.concatenate((near, far))[:, 1:] == 0))
+
+        def predict(_):
+            scores = np.full((24,)*3, 10., np.float32)
+            scores[valid] = 0.
+            scores[10, 3, 2] = 1.
+            return scores
+
+        heat = j.tiled_heatmap(volume[:96], predict, lambda _: None, j.GRID_UM)
+        self.assertEqual(heat.shape, (24, 6, 5))
+        np.testing.assert_array_equal(j.heatmap_peak(heat), [40, 12, 8])
+
+    def test_zoom_out_reads_real_context_and_horizontal_mirror_moves_the_label(self):
+        volume = np.ones((120, 120, 120), np.float32)
+        origin = np.array([12, 12, 12])
+        point = np.array([30., 40., 20.])
+        mid = (j.PATCH-1)/2
+        rng = Mock()
+        rng.uniform.side_effect = [0., np.zeros(2), .9, 1., 0.]
+        rng.random.return_value = .1
+        image, target, valid = j.augment_patch(volume, origin, point, rng)
+        self.assertTrue(valid.all())
+        np.testing.assert_array_equal(image, 1.)
+        np.testing.assert_allclose(target, mid+.9*(point-mid)*[1., 1., -1.])
 
     def test_validation_requires_more_than_ten_distinct_eligible_plants(self):
         rng = np.random.default_rng(42)
@@ -158,8 +193,8 @@ class JunctionTests(unittest.TestCase):
         np.testing.assert_array_equal(peak, point)
 
     def test_heatmap_checks_cancellation_each_tile_but_logs_every_500_and_end(self):
-        volume = np.zeros((16064, 1, 8), np.float32)
-        scores = np.broadcast_to(np.arange(16, dtype=np.float32), (16,)*3)
+        volume = np.zeros((24096, 1, 8), np.float32)
+        scores = np.broadcast_to(np.arange(24, dtype=np.float32), (24,)*3)
         checks = Mock()
         messages = []
         fractions = []
@@ -214,6 +249,7 @@ class JunctionTests(unittest.TestCase):
                 wizard = Mock()
                 wizard.only = only
                 wizard.editor.tillers = tillers
+                wizard.editor.junction_slot = None
                 wizard.editor.stakes = [{"voxel_um": 12.5}]
                 PlantWizard.to_junction(wizard)
                 self.assertIs(wizard.start.call_args.args[0], j.detect)
@@ -224,10 +260,39 @@ class JunctionTests(unittest.TestCase):
     def test_center_shortcut_does_not_run_on_unmasked_image(self):
         wizard = Mock()
         wizard.only = "junction"
+        wizard.editor.tillers = []
         wizard.editor.stakes = []
         PlantWizard.to_junction(wizard)
         wizard.start.assert_not_called()
-        wizard.status.setText.assert_called_once_with("No saved stake mask. Run Stake first.")
+        wizard.edit_junction_manually.assert_called_once_with(wizard.editor.focus)
+
+    def test_center_shortcut_offers_manual_edit_for_confirmed_unmasked_t0(self):
+        wizard = Mock(only="junction")
+        wizard.editor.junction_slot = 1
+        wizard.editor.tillers = [[12.2, 20., 30.]]
+        wizard.editor.stakes = []
+        PlantWizard.to_junction(wizard)
+        wizard.show_junction_point.assert_called_once_with([12, 20, 30])
+        self.assertTrue(wizard.review_saved_junction)
+        label, action = wizard.review_action.call_args.args
+        self.assertEqual(label, "Edit T0 manually")
+        action()
+        wizard.edit_junction_manually.assert_called_once_with([12, 20, 30])
+        wizard.start.assert_not_called()
+
+    def test_center_shortcut_reviews_confirmed_t0_until_explicit_rerun(self):
+        wizard = Mock(only="junction")
+        wizard.editor.junction_slot = 1
+        wizard.editor.tillers = [[12.2, 20., 30.]]
+        wizard.editor.stakes = [{"voxel_um": 12.5}]
+        PlantWizard.to_junction(wizard)
+        wizard.start.assert_not_called()
+        wizard.show_junction_point.assert_called_once_with([12, 20, 30])
+        wizard.review_action.call_args.args[1]()
+        wizard.to_junction.assert_called_once_with(redetect=True)
+        PlantWizard.to_junction(wizard, redetect=True)
+        self.assertIs(wizard.start.call_args.args[0], j.detect)
+        wizard.editor.accept_wizard_junction.assert_not_called()
 
     def test_training_uses_explicit_junction_with_multiple_tillers(self):
         state = dict(talles=[[10, 20, 30], [40, 50, 60]])
@@ -248,17 +313,17 @@ class JunctionTests(unittest.TestCase):
                     patch.object(j, "predictor"), patch.object(j, "coarse_volume") as coarse, \
                     patch.object(j, "tiled_heatmap", return_value=scores) as tiled:
                 detection = j.detect(volume, 19.5, masks, None, progress=lambda _: None)
-            self.assertEqual(coarse.call_args.kwargs["z_grid"], slice(1, 254))
-            self.assertEqual(tiled.call_args.args[3], 100.)
-            self.assertEqual(detection.point, [5, 62, 41])
+            self.assertEqual(coarse.call_args.kwargs["z_grid"], slice(1, 169))
+            self.assertEqual(tiled.call_args.args[3], 150.)
+            self.assertEqual(detection.point, [8, 92, 62])
             self.assertIs(detection.heatmap.scores, scores)
-            np.testing.assert_allclose(detection.heatmap.origin, (100/19.5, 0, 0))
-            self.assertAlmostEqual(detection.heatmap.step, 400/19.5)
+            np.testing.assert_allclose(detection.heatmap.origin, (150/19.5, 0, 0))
+            self.assertAlmostEqual(detection.heatmap.step, 600/19.5)
 
-    def test_detector_rejects_native5_model_before_loading_encoder(self):
+    def test_detector_rejects_previous_grid_before_loading_encoder(self):
         with TemporaryDirectory() as folder:
             path = Path(folder)/"head.json"
-            path.write_text('{"architecture":"junction-s1-tail-heatmap-64-native5-v1"}')
+            path.write_text('{"architecture":"junction-s1-tail-heatmap-64-100um-v1"}')
             with patch.object(j, "model_path", return_value=path), \
                     patch.object(j.net, "initial_ranker") as encoder:
                 with self.assertRaisesRegex(ValueError, "Train T0 center detector"):

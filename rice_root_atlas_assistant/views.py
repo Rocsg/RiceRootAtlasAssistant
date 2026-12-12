@@ -12,7 +12,8 @@ from napari.utils.colormaps import Colormap
 from qtpy.QtCore import QEvent, QObject, QRect, QSignalBlocker, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QImage, QPainter
 from qtpy.QtWidgets import QApplication, QCheckBox, QComboBox, QGridLayout, QLabel, QPushButton, QSlider, QWidget
-from .stake import background_values, display_block, inside, mask_grid
+from .stake import background_values, color_mask as stake_color_mask, display_block, inside, mask_grid
+from .stake_ellipse_editor import PanDrag, SLICE_NAVIGATION, wheel_steps
 from .ray_pick import brightest_voxel, overview_masks, section_masks
 from .diagnostics import log
 from .overview_cache import cached_overview
@@ -232,17 +233,24 @@ def frame_segments(point, axes, low, high):
     return xyz[:,::-1]
 
 
-class SectionView(QWidget):
+class SectionView(PanDrag, QWidget):
     picked = Signal(object)
+    browsed = Signal(object)
 
     def __init__(self, axis):
         super().__init__()
+        self.init_pan()
         self.axis = axis
         self.image = None
+        self.zoom_level = 0.
+        self.pan_offset = np.zeros(2)
+        self.wheel_delta = 0.
+        self.setToolTip(SLICE_NAVIGATION)
         self.setMinimumSize(130, 130)
 
     def update_section(self, volume, point, limits, masks=(), *, noise=None, stones=None):
         self.point = point.copy()
+        self.plane_count = volume.shape[3-self.axis]
         plane, self.origin = section(volume, point, self.axis)
         if masks:
             plane = plane.copy()
@@ -277,10 +285,11 @@ class SectionView(QWidget):
 
     def target(self):
         size = self.image.size().scaled(self.size(), Qt.KeepAspectRatio)
-        rect = QRect(0, 0, size.width(), size.height())
+        factor = 1.25**self.zoom_level
+        rect = QRect(0, 0, max(1, round(size.width()*factor)), max(1, round(size.height()*factor)))
         row, col = self.point[[0, self.axis]] - self.origin
-        rect.moveTo(self.width()//2 - int((col+.5)*rect.width()/self.image.width()),
-                    self.height()//2 - int((row+.5)*rect.height()/self.image.height()))
+        rect.moveTo(self.width()//2 + round(self.pan_offset[1]) - int((col+.5)*rect.width()/self.image.width()),
+                    self.height()//2 + round(self.pan_offset[0]) - int((row+.5)*rect.height()/self.image.height()))
         return rect
 
     def paintEvent(self, event):
@@ -298,7 +307,7 @@ class SectionView(QWidget):
         painter.drawLine(rect.left(), y, rect.right(), y)
 
     def mousePressEvent(self, event):
-        if self.image is None or event.button() != Qt.LeftButton:
+        if self.start_pan(event) or self.image is None or event.button() != Qt.LeftButton:
             return
         rect = self.target()
         pos = event.pos()
@@ -307,6 +316,39 @@ class SectionView(QWidget):
             point[0] = self.origin[0] + (pos.y()-rect.top())*self.image.height()//rect.height()
             point[self.axis] = self.origin[1] + (pos.x()-rect.left())*self.image.width()//rect.width()
             self.picked.emit(point)
+
+    def mouseMoveEvent(self, event):
+        if not self.move_pan(event):
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if not self.finish_pan(event):
+            super().mouseReleaseEvent(event)
+
+    def pan_by(self, dy, dx):
+        self.pan_offset += (dy, dx)
+        self.update()
+
+    def wheelEvent(self, event):
+        if self.image is None:
+            return super().wheelEvent(event)
+        steps = wheel_steps(event)
+        if event.modifiers() & Qt.ControlModifier:
+            if steps*self.wheel_delta < 0:
+                self.wheel_delta = 0.
+            self.wheel_delta += steps
+            count = int(self.wheel_delta)
+            self.wheel_delta -= count
+            axis = 3-self.axis
+            index = int(np.clip(self.point[axis]+count, 0, self.plane_count-1))
+            if index != self.point[axis]:
+                point = self.point.copy()
+                point[axis] = index
+                self.browsed.emit(point)
+        else:
+            self.zoom_level = float(np.clip(self.zoom_level+steps, -6, 10))
+            self.update()
+        event.accept()
 
 
 def camera_state(camera):
@@ -321,6 +363,7 @@ class Companion(QWidget):
     rename_requested = Signal(object,object)
     draft_picked = Signal(int)
     picked = Signal(object)
+    section_browsed = Signal(object)
     voxel_picked = Signal(object)
     tiller_picked = Signal(int)
     unroll_requested = Signal(object)
@@ -343,9 +386,13 @@ class Companion(QWidget):
         self.zone_request = None
         self.grain_request = self.grain_worker = self.grain_region = None
         self.junction_record = self.junction_region = None
+        self.brush_key = self.brush_region = None
+        self.brush_fade = None
+        self.transition_region = None
         self.grain_cancel = Event()
         self.volume_methods = None
         self.lighting_key = None
+        self.stake_region = None
         self.point = np.array(volume.shape)//2
         grid = QGridLayout(self)
         self.sections = []
@@ -354,6 +401,7 @@ class Companion(QWidget):
             plane = SectionView(axis)
             grid.addWidget(plane, 1, col)
             plane.picked.connect(self.picked.emit)
+            plane.browsed.connect(self.section_browsed.emit)
             self.sections.append(plane)
         self.caption = QLabel("Preparing 3D view (÷3)…")
         grid.addWidget(self.caption, 2, 0, 1, 2)
@@ -414,7 +462,8 @@ class Companion(QWidget):
         self.unrolled_frame.order = 10002
         self.unrolled_frame.visible = False
         self.anatomy_rings = []
-        for color in ("#f537c8", "#46f05a"):
+        from .anatomy import CONTOUR_COLORS
+        for color in CONTOUR_COLORS:
             ring = Line(parent=self.canvas.canvas.view.scene, connect="strip", color=color, width=2, method="gl")
             ring.set_gl_state("translucent", depth_test=False)
             ring.order = self.unrolled_frame.order+1
@@ -525,6 +574,7 @@ class Companion(QWidget):
         self.close()
 
     def set_plant(self, volume, limits, masks, *, project=None, stamp=None):
+        self.set_brush_region(None,None)
         self.set_shoot_zone(None, (), None, limits)
         self.set_grain_zone(None)
         self.set_junction_zone(None)
@@ -538,6 +588,7 @@ class Companion(QWidget):
                 marker.remove()
         self.scene.layers.clear()
         self.volume_methods = self.lighting_key = None
+        self.stake_region = None
         self.volume, self.limits = volume, limits
         self.stones = self.raw_overview = self.stone_overview = None
         self.hide_stones = False
@@ -640,14 +691,28 @@ class Companion(QWidget):
             zone = (*self.zone, SHOOT_BLEND_WIDTH_UM / voxel_um)
         grain = self.grain_region if atlas else None
         junction = self.junction_region if atlas else None
+        brush = self.brush_region if atlas else None
+        stake = self.stake_region if atlas else None
         scale = tuple(self.image.scale)
         key = (None if zone is None else (*zone[0], *zone[1], zone[2]),
-               None if grain is None else grain[0], None if junction is None else junction[0], scale)
+               None if grain is None else grain[0], None if junction is None else junction[0],
+               None if stake is None else stake[0], None if brush is None else brush[0], scale)
         if key == self.lighting_key:
             return
         node = self.canvas.canvas.layer_to_visual[self.image].node
-        install_lighting(node, methods=self.volume_methods, zone=zone, grain=grain, junction=junction, scale=scale)
+        install_lighting(node, methods=self.volume_methods, zone=zone, grain=grain, junction=junction,
+                         stake=stake, brush=brush, brush_fade=self.brush_fade if brush else None,
+                         transition=self.transition_region if brush else None, scale=scale)
         self.lighting_key = key
+
+    def set_stake_color(self, models, voxel_um):
+        region = stake_color_mask(models, self.volume.shape, voxel_um) if models else None
+        self.stake_region = None
+        if region is not None:
+            mask, origin, step = region
+            texture = Texture3D(mask, format="red", internalformat="r8", interpolation="nearest")
+            self.stake_region = texture, origin, step
+        self.update_volume_lighting()
 
     def set_junction_zone(self, record):
         if self.junction_record is record:
@@ -660,6 +725,27 @@ class Companion(QWidget):
             texture = Texture3D(fade, format="red", internalformat="r32f", interpolation="linear")
             region = texture, origin, record["step"]
         self.junction_record, self.junction_region = record, region
+        self.update_volume_lighting()
+
+    def set_brush_region(self,key,grid):
+        region = None
+        self.brush_fade = None
+        self.transition_region = None
+        if grid is not None:
+            from .brush_map import root_edge_weight, transition_weight
+            labels,origin,step = grid
+            texture = Texture3D(labels, format="red", internalformat="r8", interpolation="nearest")
+            region = texture,origin,step
+            fade = root_edge_weight(labels)
+            if fade is not None:
+                self.brush_fade = (Texture3D(fade, format="red", internalformat="r8", interpolation="linear"),
+                                   origin,step)
+            mix = transition_weight(labels)
+            if mix is not None:
+                weights, offset = mix
+                self.transition_region = (Texture3D(weights, format="red", internalformat="r8",
+                                                     interpolation="linear"),np.asarray(origin)+offset*step,step)
+        self.brush_key,self.brush_region = key,region
         self.update_volume_lighting()
 
     def set_grain_zone(self, record):
@@ -1250,10 +1336,11 @@ class Companion(QWidget):
         self.unrolled_frame.set_data(pos=points[:, ::-1].astype("float32"))
         self.unrolled_frame.visible = True
         for i,ring in enumerate(self.anatomy_rings):
-            if contours is not None:
+            visible = contours is not None and i < len(contours)
+            if visible:
                 points = center + (contours[i]-half) @ np.array([row,col])
                 ring.set_data(pos=points[:, ::-1].astype("float32"))
-            ring.visible = contours is not None
+            ring.visible = visible
 
     def hide_unrolled_section(self):
         self.unrolled_frame.visible = False

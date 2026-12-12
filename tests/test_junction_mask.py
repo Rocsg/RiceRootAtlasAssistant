@@ -296,6 +296,38 @@ class JunctionMaskViewTests(unittest.TestCase):
         self.assertEqual(original["step"], 2)
         self.assertEqual(view.annotation()["step"], 1)
 
+    def test_joint_overlay_does_not_replace_manual_mask_or_binary_scores(self):
+        shape = (12, 16, 16)
+        view = JunctionMaskViews(np.zeros(shape), (0, 1), [5, 8, 8], 400, None,
+                                 [0, 0, 0], 1, shape, None, detectors=("root_axes", "joint_tissue"))
+        self.addCleanup(view.close)
+        view.mask[5, 4, 4] = True
+        view.anchors.add(5)
+        previous = view.mask.copy()
+        view.show_scores({"root_axes": np.zeros(shape)})
+        view.show_scores({"joint_tissue": np.ones(shape, dtype=np.int8)})
+        self.assertEqual(view.score_choice.currentData(), "joint_tissue")
+        self.assertIn("root_axes", view.scores)
+        self.assertEqual(view.anchors, {5})
+        np.testing.assert_array_equal(view.mask, previous)
+
+    def test_primary_joint_action_and_collapsed_comparisons(self):
+        size = (12, 16, 16)
+        for trained in (True, False):
+            kinds = ("root_axes", "joint_tissue") + (("joint_segformer3d",) if trained else ())
+            view = JunctionMaskViews(np.zeros(size), (0, 1), [5, 8, 8], 400, None,
+                                     [0, 0, 0], 1, size, None, detectors=kinds)
+            self.addCleanup(view.close)
+            view.show()
+            self.assertTrue(view.run_joint_net.isVisible())
+            self.assertEqual(view.run_joint_net.isEnabled(), trained)
+            self.assertFalse(view.run_detectors.isVisible())
+            self.assertFalse(view.run_joint.isVisible())
+            view.other_models.click()
+            self.assertTrue(view.run_detectors.isVisible())
+            self.assertTrue(view.run_joint.isVisible())
+            view.close()
+
     def test_draw_replace_and_keep_draft_when_browsing(self):
         shape = (16, 20, 24)
         view = JunctionMaskViews(np.zeros(shape), (0, 100), [5, 10, 12], 500, None,
