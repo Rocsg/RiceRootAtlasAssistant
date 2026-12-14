@@ -28,13 +28,17 @@ class JunctionDetectorTests(unittest.TestCase):
             state = dict(read_project(project), talles=[[16]*3], junction_slot=1,
                          spline_settings_um=[25, 1000, 50], joint_region_map={"file": "not-training-data.npz"})
             state[shoot_brush.JOINT_FIELD] = marks
+            state[shoot_brush.FIELD] = [dict(marks[1], label=2), dict(marks[2], label=2),
+                                        dict(marks[1], center=[16, 16, 8], label=1)]
+            state[shoot_brush.SEGMENTATION] = [dict(marks[1], center=[16, 16, 24], label=5),
+                                               dict(marks[0], center=[16, 16, 16], label=0)]
             write_project(project, state)
             with patch.object(jd, "catalogue", return_value={"key": {"folder": str(folder)}}):
                 scans = list(jd.specimens(folder, ["key"], "joint_tissue", lambda _: None, lambda: None,
                                           pitch_um=100, offsets=np.arange(-4, 5)*100, include_brush=True))
             (_, _, y, known), = scans
-            np.testing.assert_array_equal(y[4, 4, [1, 3, 5, 7]], [1, 2, 3, 0])
-            self.assertEqual(known.sum(), 4)
+            np.testing.assert_array_equal(y[4, 4, 1:8], [1, 2, 4, -1, 3, 4, 0])
+            self.assertEqual(known.sum(), 6)
             self.assertEqual(y[4, 4, 4], -1)
 
     def test_axis_targets_exclude_the_estimated_tiller_connection(self):

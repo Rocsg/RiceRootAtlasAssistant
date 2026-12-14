@@ -21,8 +21,8 @@ def checkpoint(library=None):
     return library/name if library is not None else inference_file(library_folder(), name, _load_model)
 
 
-def raster(stamps, shape, origin, step, *, keep_small=False):
-    labels = np.zeros(shape,np.uint8)
+def raster(stamps, shape, origin, step, *, keep_small=False, edits=False):
+    labels = np.full(shape,-1,np.int8) if edits else np.zeros(shape,np.uint8)
     for s in stamps:
         center = (np.array(s["center"])-origin)/step
         radius = s["radius"]/step
@@ -50,11 +50,17 @@ def raster(stamps, shape, origin, step, *, keep_small=False):
     return labels
 
 
-def apply_joint_brush(labels, stamps, origin, step, valid):
-    """Brush 1/2/3 match network labels. Brush 4 is explicit background; 0 erases."""
+def apply_joint_brush(labels, stamps, origin, step, valid, *, shoot=(), edits=(), examples=False):
+    """Brush 4/5 map to network background/tiller; zero is unlabelled."""
     marks = raster(stamps, labels.shape, origin, step, keep_small=True)
+    if shoot or edits:
+        changes = raster(edits, labels.shape, origin, step, keep_small=True, edits=True)
+        if examples:
+            labels[changes == 0] = -1
+        marks = brush.merge_labels(marks, raster(shoot, labels.shape, origin, step, keep_small=True), changes)
     painted = (marks != 0) & valid
     marks[marks == 4] = 0
+    marks[marks == 5] = 4
     labels[painted] = marks[painted]
 
 

@@ -6,13 +6,14 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from . import junction_detectors as jd, junction_mask, neural_tracker as net, stake
-from .joint_tissue import CLASSES
+from .joint_tissue import CLASSES as LEGACY_CLASSES
 from .ray_pick import section_masks
 from .shared_model import library_folder
 from .model_selection import inference_file
 from .training_events import logged_training, scalars, validation_names
 
 KIND = "joint_segformer3d"
+CLASSES = LEGACY_CLASSES + ("tiller",)
 SIZE = 372
 PITCH_UM = 40_000 / SIZE
 OFFSETS = (np.arange(SIZE)-(SIZE-1)/2)*PITCH_UM
@@ -45,7 +46,7 @@ def global_features(t, image, weights, projections):
     return t.cat(features, dim=1)
 
 
-def model_for(t, weights, n_classes=4):
+def model_for(t, weights, n_classes=len(CLASSES)):
     nn = t.nn
 
     class Model(nn.Module):
@@ -134,7 +135,7 @@ def sample(scan, rng, *, validation=False):
 def supervised_indices(y, rng):
     """Sample reviewed sites AFTER rotating; never build a dense GPU target or softmax."""
     groups = []
-    for k in range(4):
+    for k in range(len(CLASSES)):
         ids = np.flatnonzero(y.ravel() == k)
         if len(ids) > SUPERVISED_PER_CLASS:
             ids = rng.choice(ids, SUPERVISED_PER_CLASS, replace=False)
@@ -145,14 +146,15 @@ def supervised_indices(y, rng):
 def loss(t, scores, labels, indices):
     ids = t.as_tensor(indices, device=scores.device)
     target = t.as_tensor(labels.ravel()[indices], device=scores.device).long()
-    counts = t.bincount(target, minlength=4)
+    counts = t.bincount(target, minlength=scores.shape[0])
     logits = scores.flatten(1).index_select(1, ids).T
     return t.nn.functional.cross_entropy(logits, target, weight=1/counts.clamp(min=1).float())
 
 
 def matrix(y, pred):
     keep = y >= 0
-    return np.bincount((4*y[keep]+pred[keep]).astype(int), minlength=16).reshape(4, 4)
+    count = len(CLASSES)
+    return np.bincount((count*y[keep]+pred[keep]).astype(int), minlength=count**2).reshape(count, count)
 
 
 def epoch_scans(scans, rng):
@@ -166,7 +168,7 @@ def validation_metrics(cm):
         return a/b if b else float("nan")
 
     metrics = {}
-    for i, name in enumerate(CLASSES):
+    for i, name in enumerate(CLASSES[:len(cm)]):
         tp, actual, predicted = cm[i, i], cm[i].sum(), cm[:, i].sum()
         metrics[f"{name}_recall"] = ratio(tp, actual)
         metrics[f"{name}_precision"] = ratio(tp, predicted)
@@ -181,6 +183,8 @@ def metric_text(metrics):
         return f"{value:.1%}" if np.isfinite(value) else "n/a"
     parts = []
     for name in CLASSES:
+        if f"{name}_dice" not in metrics:
+            continue
         values = "/".join(pct(f"{name}_{stat}") for stat in ("dice", "precision", "recall"))
         parts.append(f"{name} {values}")
     return "Dice/precision/recall: " + " · ".join(parts) + f" · junction→root {pct('junction_as_root')}"
@@ -212,7 +216,7 @@ def fit(t, weights, scans, device, check, report, fold):
     best, best_score = None, -np.inf
     rng = np.random.default_rng(42)
     if not np.all(np.sum([scan[2] for scan in scans], axis=0) > 0):
-        raise ValueError(f"{fold}: training plants lack one or more of background / root / junction / grain.")
+        raise ValueError(f"{fold}: training plants lack one or more of background / root / junction / grain / tillers and leaves.")
     for epoch in range(1, EPOCHS+1):
         check()
         if epoch == WARMUP+1:
@@ -240,7 +244,7 @@ def fit(t, weights, scans, device, check, report, fold):
         message = f"{fold} · Epoch {epoch}/{EPOCHS} · {count} augmented cubes · loss {total/count:.4f}"
         if epoch % 4 == 0 or epoch == EPOCHS:
             model.eval()
-            cm = np.zeros((4, 4), dtype=int)
+            cm = np.zeros((len(CLASSES), len(CLASSES)), dtype=int)
             for scan in scans:
                 check()
                 x, y = sample(scan, rng, validation=True)
@@ -277,7 +281,7 @@ def train_and_activate(library, selected, *, cancelled, progress):
         for i, (g, image, labels, _) in enumerate(jd.specimens(
                 library, selected, "joint_tissue", progress, check, pitch_um=PITCH_UM, offsets=OFFSETS,
                 include_brush=True)):
-            counts = [np.count_nonzero(labels == k) for k in range(4)]
+            counts = [np.count_nonzero(labels == k) for k in range(len(CLASSES))]
             files = [Path(tmp)/f"{i}-{j}.npy" for j in range(2)]
             for file, a in zip(files, (image, labels)):
                 np.save(file, a)
@@ -314,10 +318,11 @@ def train_and_activate(library, selected, *, cancelled, progress):
 def _load_model(path):
     t = net._torch()
     record = t.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(record, dict) or (record.get("architecture"), record.get("classes"),
-                                        record.get("encoder_sha256")) != (ARCH, CLASSES, net.SHA256):
+    if (not isinstance(record, dict) or record.get("classes") not in (CLASSES, LEGACY_CLASSES)
+            or (record.get("architecture"), record.get("encoder_sha256")) != (ARCH, net.SHA256)):
         raise ValueError("Incompatible joint SegFormer3D; retrain it.")
-    model = model_for(t, {k: record["state"][f"encoder.{i}"] for i, k in enumerate(record["names"])})
+    model = model_for(t, {k: record["state"][f"encoder.{i}"] for i, k in enumerate(record["names"])},
+                      len(record["classes"]))
     model.load_state_dict(record["state"])
     return model
 

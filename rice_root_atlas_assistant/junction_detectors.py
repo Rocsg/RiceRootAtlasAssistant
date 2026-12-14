@@ -202,8 +202,13 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                 step = pitch_um/voxel_um
                 shoot = saved_shoot(state, t0, voxel_um)
                 record = junction_mask.saved_annotation(state, t0, voxel_um, shoot["z"] if shoot else None)
-                stamps = state.get(shoot_brush.JOINT_FIELD, []) if include_brush and kind == "joint_tissue" else []
-                if not stamps:
+                unified = include_brush and kind == "joint_tissue"
+                grain = state.get("grain_surface") or {}
+                partial = unified and (any(state.get(field) for field in (
+                    shoot_brush.JOINT_FIELD, shoot_brush.FIELD, shoot_brush.SEGMENTATION)) or
+                    (grain.get("status") == "confirmed" and grain["t0_zyx"] == t0 and grain["voxel_um"] == voxel_um) or
+                    (record and record["manual_slices"]) or any((root.get("review") or {}).get("path") for root in state["racines"]))
+                if not partial:
                     if kind in ("junction_tissue", "joint_tissue") and not (record and record["manual_slices"]):
                         continue
                     if kind != "junction_tissue" and not any((r.get("review") or {}).get("path") for r in state["racines"]):
@@ -227,11 +232,11 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                 if kind == "joint_tissue":
                     from .joint_tissue import joint_labels
                     image, valid, background = crop
-                    y = joint_labels(state, record, scan_axes, step, pitch_um, valid, background, stamps=stamps)
-                    if stamps and not (y >= 0).any():
+                    y = joint_labels(state, record, scan_axes, step, pitch_um, valid, background, unified=unified)
+                    if partial and not (y >= 0).any():
                         progress(f"Skipped {project.name}: no usable annotations in the T0 cube.")
                         continue
-                    if not stamps and (not (y == 1).any() or not (y == 2).any()):
+                    if not partial and (not (y == 1).any() or not (y == 2).any()):
                         progress(f"Skipped {project.name}: no distinct root and junction labels near T0.")
                         continue
                     seen_sources.add(source)

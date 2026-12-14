@@ -123,14 +123,20 @@ class PointDialogTests(unittest.TestCase):
         QTest.mouseClick(xy.image, Qt.LeftButton, pos=pos)
         point = tuple(brush.stamps[0]["center"])
         self.assertEqual([p.slider.value() for p in brush.planes], list(point))
-        self.assertNotIn(shoot_brush.JOINT_FIELD, read_project(editor.project))
+        self.assertNotIn(shoot_brush.SEGMENTATION, read_project(editor.project))
         wizard.apply.click()
         state = read_project(editor.project)
         self.assertEqual(state["junction_mask"], original)
-        self.assertEqual(state[shoot_brush.JOINT_FIELD][0]["label"], 4)
+        self.assertEqual(state[shoot_brush.SEGMENTATION][0]["label"], 4)
         self.assertNotIn(shoot_brush.FIELD, state)
         self.assertEqual(brush_map.load(editor, field=brush_map.JOINT)[0][point], 1)
         self.assertEqual(brush_map.load(editor, corrected=True, field=brush_map.JOINT)[0][point], 0)
+        editor.loaded_state[shoot_brush.SEGMENTATION][0]["label"] = 2
+        legacy = (np.full_like(base, 2), np.zeros(3), 1.)
+        brush_map.save(editor, legacy, [], joint=True)
+        corrected = brush_map.load(editor, corrected=True, field=brush_map.JOINT, legacy_shoot=legacy)
+        self.assertEqual(corrected[0][point], 2)
+        self.assertEqual(corrected[0][0, 0, 0], 4)
 
     def test_joint_brush_without_mask_recovers_and_saves_only_human_stamps(self):
         from rice_root_atlas_assistant import shoot_brush
@@ -141,10 +147,11 @@ class PointDialogTests(unittest.TestCase):
         wizard.begin()
         brush = wizard.junction_mask_views.brush
         brush.mode.setCurrentIndex(0)
+        brush.classes.setCurrentIndex(brush.classes.findData(5))
         brush.planes[1].picked.emit((5, 4, 9))
         self.assertTrue(wizard.apply.isEnabled())
         wizard.reject()
-        self.assertNotIn(shoot_brush.JOINT_FIELD, read_project(self.editor.project))
+        self.assertNotIn(shoot_brush.SEGMENTATION, read_project(self.editor.project))
         reopened = PlantWizard(self.editor, only="junction_mask")
         self.addCleanup(reopened.close)
         reopened.begin()
@@ -152,7 +159,8 @@ class PointDialogTests(unittest.TestCase):
         reopened.apply.click()
         saved = read_project(self.editor.project)
         self.assertNotIn("junction_mask", saved)
-        self.assertEqual(saved[shoot_brush.JOINT_FIELD][0]["axis"], 1)
+        self.assertEqual(saved[shoot_brush.SEGMENTATION][0]["axis"], 1)
+        self.assertEqual(saved[shoot_brush.SEGMENTATION][0]["label"], 5)
         self.assertFalse((self.editor.project/"junction-mask-draft.npz").exists())
 
     def test_brush_ball_syncs_only_on_click_and_disk_does_not_save_until_commit(self):

@@ -39,7 +39,7 @@ def save(editor, grid, stamps, *, revision=None, joint=False):
         raise
 
 
-def load(editor, *, corrected=False, field=FIELD):
+def load(editor, *, corrected=False, field=FIELD, legacy_shoot=None):
     record = editor.loaded_state.get(field)
     if record is None:
         return None
@@ -52,8 +52,16 @@ def load(editor, *, corrected=False, field=FIELD):
     with np.load(Path(editor.project)/name,allow_pickle=False) as f:
         labels = f["labels" if corrected or field==JOINT else "base"]
         origin, step = f["origin"], float(f["step"])
-    if corrected and field == JOINT and editor.loaded_state.get(shoot_brush.JOINT_FIELD):
-        model.apply_joint_brush(labels, editor.loaded_state[shoot_brush.JOINT_FIELD], origin, step, labels >= 0)
+    if corrected and field == JOINT:
+        if legacy_shoot is not None and not (labels == 4).any():
+            combined, _, _ = fuse((labels, origin, step), legacy_shoot)
+            labels[combined == 2] = 4
+        state = editor.loaded_state
+        stamps = state.get(shoot_brush.JOINT_FIELD, [])
+        shoot = state.get(shoot_brush.FIELD, [])
+        edits = state.get(shoot_brush.SEGMENTATION, [])
+        if stamps or shoot or edits:
+            model.apply_joint_brush(labels, stamps, origin, step, labels >= 0, shoot=shoot, edits=edits)
     return labels, origin, step
 
 
@@ -64,6 +72,7 @@ def fuse(joint, shoot):
     # Render codes: 1/2 junction/tiller, 3 grain, 4 background, 5 root (native Atlas).
     labels = np.where(regions==2,1,np.where(regions==3,3,4)).astype(np.uint8)
     labels[regions==1] = 5
+    labels[regions==4] = 2
     labels[regions<0] = 0
     if shoot is not None:
         sub,other,pitch = shoot

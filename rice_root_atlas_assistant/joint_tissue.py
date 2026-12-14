@@ -20,37 +20,71 @@ ROOT_NEGATIVE_MARGIN_UM = 200
 
 def exclusive(valid, masks):
     labels = np.full(valid.shape, -1, dtype=np.int8)
-    unique = valid & (np.sum(masks, axis=0) == 1)
+    unique = valid & (np.sum(masks, axis=0, dtype=np.uint8) == 1)
     for k, mask in enumerate(masks):
         labels[unique & mask] = k
     return labels
 
 
-def joint_labels(state, record, axes, step, pitch, valid, background, *, stamps=()):
-    root = np.zeros_like(valid)
+def reviewed_masks(state, record, axes, step, pitch, shape, t0, voxel):
+    root = np.zeros(shape, bool)
     origin = np.array([a[0] for a in axes])
     for r in state["racines"]:
         if (r.get("review") or {}).get("path"):
-            cells = jd.axis_cells((np.asarray(r["path"])-origin)/step, valid.shape, pitch_um=pitch)
+            cells = jd.axis_cells((np.asarray(r["path"])-origin)/step, shape, pitch_um=pitch)
             root[tuple(cells)] = True
     if record is not None:
         tissue, reviewed = jd.tissue_labels(record, axes, step)
-        t0, voxel = record["t0_zyx"], record["voxel_um"]
     else:
-        tissue = reviewed = np.zeros_like(valid)
-        t0 = state["talles"][state["junction_slot"]-1]
-        voxel = state["spline_settings_um"][0]
-    grain = np.zeros_like(valid)
+        tissue = reviewed = np.zeros(shape, bool)
+    grain = np.zeros(shape, bool)
     g = state.get("grain_surface")
     if (g and g["status"] == "confirmed" and g["t0_zyx"] == t0 and g["voxel_um"] == voxel):
         grain = mesh_mask((np.asarray(g["vertices_zyx"])-origin)/step,
-                          np.asarray(g["faces"]), valid.shape)
-        # Only use the reviewed junction extent and a confirmed grain for complement negatives.
+                          np.asarray(g["faces"]), shape)
+    else:
+        reviewed = None
+    return root, tissue, grain, reviewed
+
+
+def reviewed_grid(editor, record):
+    from . import joint_segformer3d as net
+
+    state = editor.loaded_state
+    if not (record or state.get("grain_surface") or any((root.get("review") or {}).get("path")
+                                                       for root in state["racines"])):
+        return None
+    t0 = list(editor.tillers[editor.junction_slot-1])
+    voxel = editor.fit_fields[0].value()
+    step = net.PITCH_UM/voxel
+    axes = tuple(axis[(axis >= 0) & (axis < limit)] for axis, limit in
+                 zip(jd.crop_axes(t0, voxel, net.OFFSETS), editor.volume.shape))
+    shape = tuple(map(len, axes))
+    if not all(shape):
+        return None
+    root, tissue, grain, _ = reviewed_masks(state, record, axes, step, net.PITCH_UM, shape, t0, voxel)
+    labels = exclusive(np.ones(shape, bool), (np.zeros(shape, bool), root, tissue, grain))
+    labels[labels < 0] = 0
+    return labels, np.array([axis[0] for axis in axes]), step
+
+
+def joint_labels(state, record, axes, step, pitch, valid, background, *, stamps=(), unified=False):
+    origin = np.array([axis[0] for axis in axes])
+    t0 = record["t0_zyx"] if record is not None else state["talles"][state["junction_slot"]-1]
+    voxel = record["voxel_um"] if record is not None else state["spline_settings_um"][0]
+    root, tissue, grain, reviewed = reviewed_masks(state, record, axes, step, pitch, valid.shape, t0, voxel)
+    if reviewed is not None:
         background = background | reviewed
-    if stamps:
+    if stamps or unified:
+        from . import shoot_brush
         from .brush_segmentation import apply_joint_brush
         labels = exclusive(valid, (np.zeros_like(valid), root, tissue, grain))
-        apply_joint_brush(labels, stamps, origin, step, valid)
+        if unified:
+            apply_joint_brush(labels, state.get(shoot_brush.JOINT_FIELD, []), origin, step, valid,
+                              shoot=state.get(shoot_brush.FIELD, []), edits=state.get(shoot_brush.SEGMENTATION, []),
+                              examples=True)
+        else:
+            apply_joint_brush(labels, stamps, origin, step, valid)
         return labels
     r = int(np.ceil(ROOT_NEGATIVE_MARGIN_UM/pitch))
     dz, dy, dx = np.ogrid[-r:r+1, -r:r+1, -r:r+1]

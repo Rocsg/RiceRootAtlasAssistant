@@ -14,11 +14,22 @@ from .wizard_layout import maximizable
 class BrushSlice(JunctionSlice):
     def marked_pixmap(self, image, size, cursor, point):
         dims = list(self.plane_axes)
-        labels = brush.plane_labels(self.owner.stamps,self.axis,cursor[self.axis],
-                                    self.start[dims],self.plane_shape)
+        args = self.axis, cursor[self.axis], self.start[dims], self.plane_shape
+        if self.owner.joint:
+            state = self.owner.editor.loaded_state
+            edits = brush.plane_labels(self.owner.stamps, *args, edits=True)
+            labels = brush.merge_labels(brush.plane_labels(state.get(brush.JOINT_FIELD, []), *args),
+                                        brush.plane_labels(state.get(brush.FIELD, []), *args), edits)
+            if self.owner.reviewed is not None:
+                reviewed = brush_map.plane(self.owner.reviewed, self.axis, cursor[self.axis], self.start, self.plane_shape)
+                np.copyto(labels, reviewed, where=(labels == 0) & (edits < 0), casting="unsafe")
+        else:
+            labels = brush.plane_labels(self.owner.stamps, *args)
         rgba = self.owner.brush_colors[labels]
         if self.owner.grid is not None and (not self.owner.joint or self.owner.show_prediction.isChecked()):
             base = brush_map.plane(self.owner.grid,self.axis,cursor[self.axis],self.start,self.plane_shape)
+            if self.owner.joint:
+                base[base == 4] = 5
             inferred = (base>0)&(labels==0)
             rgba[inferred] = self.owner.brush_colors[base[inferred]]
             rgba[inferred,3] = 62
@@ -105,7 +116,7 @@ class BrushControls:
         self.editor = editor
         self.correction = correction
         self.grid = None
-        self.stamps = list(editor.loaded_state.get(brush.JOINT_FIELD if self.joint else brush.FIELD, []))
+        self.stamps = list(editor.loaded_state.get(brush.SEGMENTATION if self.joint else brush.FIELD, []))
         self.baseline = len(self.stamps)
         self.hover = None
         self.clicked_preview = False
@@ -116,7 +127,8 @@ class BrushControls:
         tools = QHBoxLayout()
         layout.addLayout(tools)
         self.classes = QComboBox()
-        names = (["Root (magenta)", "Junction (yellow)", "Grain (green)", "Background (blue)"]
+        names = (["Root (magenta)", "Junction (yellow)", "Grain (green)", "Background (blue)",
+              "Tillers and leaves (orange)"]
                  if self.joint else ["Junction (yellow)", "Tiller (green)"])
         for label, name in enumerate(names, 1):
             swatch = QPixmap(14, 14)
@@ -295,10 +307,13 @@ class JointBrush(QWidget, BrushControls):
     changed = Signal()
     joint = True
     brush_colors = np.array([[0, 0, 0, 0], [255, 65, 200, 175], [255, 220, 40, 175],
-                             [40, 255, 80, 175], [65, 140, 255, 175]], np.uint8)
+                             [40, 255, 80, 175], [65, 140, 255, 175], [255, 120, 20, 175]], np.uint8)
 
-    def __init__(self, editor):
+    def __init__(self, editor, saved=None):
+        from .joint_tissue import reviewed_grid
+
         super().__init__()
+        self.reviewed = reviewed_grid(editor, saved)
         self.stroke_plane = None
         self.undo_offsets = []
         self.setup(editor)

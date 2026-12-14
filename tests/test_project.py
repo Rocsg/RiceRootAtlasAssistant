@@ -37,6 +37,8 @@ class ProjectTests(unittest.TestCase):
             self.assertTrue(event["timestamp"].endswith("+00:00"))
 
     def test_masked_project_can_pick_t0_after_detector_failure_or_without_running_it(self):
+        from qtpy.QtWidgets import QPushButton
+
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp, patch.object(Assistant, "open_views"), \
                 patch("rice_root_atlas_assistant.center_flow.CenterFlow.maybe_train"), \
@@ -52,19 +54,23 @@ class ProjectTests(unittest.TestCase):
                             axes=[[1, 0], [0, 1]], material="unknown")
                 editor.accept_wizard_stake(mask)
                 steps = {button.text(): button for button in editor.wizard_step_buttons}
-                for label in ("Center", "Place T0 manually…"):
-                    steps[label].click()
+                self.assertEqual(set(steps), {"Background", "Stake", "Junction center", "Stones", "Segmentation"})
+                for level in (10, 15):
+                    steps["Junction center"].click()
                     dialog = editor.wizard_window
-                    if label == "Center":
+                    if level == 10:
                         with self.assertRaisesRegex(ValueError, "Incompatible"):
                             dialog.future.result(timeout=5)
                         dialog.poll()
                         self.assertIn("Incompatible", dialog.status.text())
+                    else:
+                        next(button for button in dialog.findChildren(QPushButton)
+                             if button.text() == "Edit T0 manually").click()
                     app.processEvents()
                     self.assertIsNone(dialog.future)
                     detect.assert_called_once()
-                    xy = dialog.findChild(JunctionViews).planes[0]
-                    xy.slider.setValue(10 if label == "Center" else 15)
+                    xy = next(view for view in dialog.findChildren(JunctionViews) if view.isVisible()).planes[0]
+                    xy.slider.setValue(level)
                     self.assertTrue(dialog.apply.isVisible())
                     self.assertEqual(dialog.apply.text(), "Save T0")
                     self.assertFalse(dialog.apply.isEnabled())
@@ -113,7 +119,7 @@ class ProjectTests(unittest.TestCase):
 
                 t0 = [30, 20, 20]
                 editor.set_focus(t0)
-                steps["Center"].click()
+                steps["Junction center"].click()
                 center = editor.wizard_window
                 self.assertIsNone(center.future)
                 views = center.findChild(JunctionViews)

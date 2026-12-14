@@ -238,7 +238,7 @@ class JunctionTests(unittest.TestCase):
         wizard.editor.accept_wizard_junction.assert_called_once_with(wizard.junction_point, existing_slot=2)
         wizard.editor.add_companion_marker.assert_not_called()
         wizard.editor.store_tiller.assert_not_called()
-        wizard.to_shoot.assert_called_once_with()
+        wizard.to_stones.assert_called_once_with()
         wizard.accept.assert_not_called()
 
     def test_wizard_uses_detection_without_saved_annotation_or_with_review_disabled(self):
@@ -288,7 +288,9 @@ class JunctionTests(unittest.TestCase):
         PlantWizard.to_junction(wizard)
         wizard.start.assert_not_called()
         wizard.show_junction_point.assert_called_once_with([12, 20, 30])
-        wizard.review_action.call_args.args[1]()
+        actions = dict(call.args for call in wizard.review_action.call_args_list)
+        self.assertIn("Edit T0 manually", actions)
+        actions["Re-run T0 detector"]()
         wizard.to_junction.assert_called_once_with(redetect=True)
         PlantWizard.to_junction(wizard, redetect=True)
         self.assertIs(wizard.start.call_args.args[0], j.detect)

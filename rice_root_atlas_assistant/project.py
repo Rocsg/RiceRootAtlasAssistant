@@ -19,7 +19,7 @@ ANNOTATION_FIELDS = (
     "background_noise", "tuteurs", "talles", "junction_slot", "racines",
     "anatomy_threshold", "anatomy_references", "shoot_transition", shoot_points.FIELD,
     "grain_surface", "stone_mask", "junction_mask", shoot_brush.FIELD,
-    shoot_brush.JOINT_FIELD, "junction_tiller_map", "joint_region_map",
+    shoot_brush.JOINT_FIELD, shoot_brush.SEGMENTATION, "junction_tiller_map", "joint_region_map",
 )
 
 
@@ -59,6 +59,8 @@ def apply_pending_refit(folder,state,volume):
 def write_project(folder, state, *, create=False, annotation_modes=None):
     if shoot_brush.JOINT_FIELD in state:
         shoot_brush.validate(state[shoot_brush.JOINT_FIELD], state["shape"], joint=True)
+    if shoot_brush.SEGMENTATION in state:
+        shoot_brush.validate(state[shoot_brush.SEGMENTATION], state["shape"], segmentation=True)
     if shoot_brush.FIELD in state:
         shoot_brush.validate(state[shoot_brush.FIELD],state["shape"])
     if shoot_points.FIELD in state:
@@ -200,6 +202,8 @@ def read_project(folder, *, preserve_legacy=False):
             shoot_brush.validate(data[shoot_brush.FIELD],shape)
         if shoot_brush.JOINT_FIELD in data:
             shoot_brush.validate(data[shoot_brush.JOINT_FIELD], shape, joint=True)
+        if shoot_brush.SEGMENTATION in data:
+            shoot_brush.validate(data[shoot_brush.SEGMENTATION], shape, segmentation=True)
         if data.get("grain_surface") is not None:
             from .grain import validate_annotation as validate_grain
             validate_grain(data["grain_surface"], shape)

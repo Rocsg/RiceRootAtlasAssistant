@@ -85,13 +85,13 @@ class JunctionMaskViews(QWidget):
         self.fill.clicked.connect(self.interpolate)
         self.run_detectors = QPushButton("Run learned detectors")
         self.run_joint = QPushButton("Run lightweight tissue pilot", self)
-        self.run_joint_net = QPushButton("Segment root / junction / grain", self)
+        self.run_joint_net = QPushButton("Predict segmentation", self)
         self.run_joint_net.setStyleSheet("QPushButton { padding: 6px; font-weight: bold; } "
                                          "QPushButton:enabled { color: white; background: #186c87; }")
         trained = "joint_segformer3d" in detectors
         self.run_joint_net.setEnabled(trained)
-        self.run_joint_net.setToolTip("Show all three tissues without changing the saved annotation." if trained
-                                      else "Train joint root/junction/grain in Shared models first.")
+        self.run_joint_net.setToolTip("Show predicted tissues without changing saved annotations." if trained
+                          else "Train segmentation in Shared models first.")
         self.score_choice = QComboBox()
         self.score_choice.addItem("No learned overlay", None)
         self.root_threshold = QSpinBox()
@@ -118,15 +118,16 @@ class JunctionMaskViews(QWidget):
             '<span style="color:#ff41c8">■</span> Root &nbsp; '
             '<span style="color:#ffdc28">■</span> Junction &nbsp; '
             '<span style="color:#28ef50">■</span> Grain &nbsp; '
+            '<span style="color:#ff7814">■</span> Tillers and leaves &nbsp; '
             '<span style="color:#418cff">■</span> Background'
-            if trained or editor is not None else "Not trained yet: Shared models → Train joint root/junction/grain")
+            if trained or editor is not None else "Not trained yet: Shared models → Train segmentation")
         legend.setWordWrap(True)
         layout.addWidget(legend)
         if editor is not None:
             from .shoot_brush_views import JointBrush
             self.tabs = QTabWidget()
             layout.addWidget(self.tabs, 1)
-            self.brush = JointBrush(editor)
+            self.brush = JointBrush(editor, saved)
             self.brush.changed.connect(self.brush_edited)
             self.tabs.addTab(self.brush, "Paint tissues")
             contours = QWidget()
@@ -178,7 +179,7 @@ class JunctionMaskViews(QWidget):
                     self.recovery_notice("A draft exists for a different junction grid and was not loaded.")
                     return False
                 if self.brush is not None and "brush" in data:
-                    shoot_brush.validate(data["brush"], self.volume.shape, joint=True)
+                    shoot_brush.validate(data["brush"], self.volume.shape, segmentation=True)
                 mask = archive["mask"]
                 if mask.shape != tuple(self.size) or mask.dtype != np.bool_:
                     raise ValueError("Invalid junction draft mask.")
@@ -273,7 +274,7 @@ class JunctionMaskViews(QWidget):
     @property
     def brush_dirty(self):
         return (self.brush is not None and
-                self.brush.stamps != self.brush.editor.loaded_state.get(shoot_brush.JOINT_FIELD, []))
+                self.brush.stamps != self.brush.editor.loaded_state.get(shoot_brush.SEGMENTATION, []))
 
     def apply_pending_contours(self):
         contours = {}
@@ -353,7 +354,7 @@ class JunctionMaskViews(QWidget):
     def show_scores(self, scores):
         labels = {"root_axes": "Root-axis contact cue (magenta)", "junction_tissue": "Junction score (yellow)",
                   "joint_tissue": "Pilot: root (magenta), junction (yellow), grain (green)",
-                  "joint_segformer3d": "SegFormer3D: root (magenta), junction (yellow), grain (green)"}
+                  "joint_segformer3d": "SegFormer3D: root, junction, grain, tillers and leaves"}
         self.scores.update(scores)
         self.score_choice.clear()
         self.score_choice.addItem("No learned overlay", None)
@@ -428,7 +429,7 @@ class JunctionMaskViews(QWidget):
         kind = self.score_choice.currentData()
         if kind in ("joint_tissue", "joint_segformer3d") and kind in self.scores:
             labels = self.scores[kind][i]
-            for k, color in enumerate(((255, 65, 200), (255, 220, 40), (40, 255, 80)), start=1):
+            for k, color in enumerate(((255, 65, 200), (255, 220, 40), (40, 255, 80), (255, 120, 20)), start=1):
                 hit = labels == k
                 rgb[hit] = .35*rgb[hit]+.65*np.asarray(color)
         elif kind in self.scores:

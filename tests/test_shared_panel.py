@@ -226,7 +226,7 @@ class SharedPanelTests(unittest.TestCase):
             from rice_root_atlas_assistant import joint_segformer3d
             panel.joint_training.click()
             self.assertIs(create_worker.call_args.args[0], joint_segformer3d.train_and_activate)
-            self.assertEqual(panel.joint_training.text(), "Train joint root/junction/grain")
+            self.assertEqual(panel.joint_training.text(), "Train segmentation")
             buttons = panel.findChildren(type(panel.joint_training))
             self.assertFalse(any("pilot" in b.text().lower() for b in buttons))
             panel.finished()

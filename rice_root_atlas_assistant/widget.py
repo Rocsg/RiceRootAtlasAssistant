@@ -187,9 +187,8 @@ class Assistant(QWidget):
         wizard_steps = QHBoxLayout()
         self.wizard_step_buttons = []
         for label, stage in (("Background", "background"),
-                             ("Stake", "stake"), ("Center", "junction"),
-                             ("Shoot", "shoot"), ("Grain", "grain"), ("Stones", "stones"),
-                             ("Junction", "junction_mask")):
+                             ("Stake", "stake"), ("Junction center", "junction"),
+                             ("Stones", "stones"), ("Segmentation", "junction_mask")):
             button = self.button(label, lambda step=stage: self.open_wizard(only=step))
             button.setStyleSheet(
                 "QPushButton:enabled { background: #d5d1be; color: #242012; }"
@@ -197,17 +196,12 @@ class Assistant(QWidget):
             if stage != "junction_mask":
                 wizard_steps.addWidget(button, 1)
             else:
-                button.setText("Junction · root / junction / grain segmentation…")
                 button.setStyleSheet("QPushButton:enabled { color: white; background: #186c87; "
                                      "font-weight: bold; padding: 5px; }")
                 joint_wizard_button = button
             self.wizard_step_buttons.append(button)
             button.setProperty("stageLabel",button.text())
         layout.addLayout(wizard_steps)
-        manual_t0 = self.button("Place T0 manually…", lambda: self.open_wizard(only="manual_t0"))
-        manual_t0.setToolTip("Pick the root-shoot junction on a slice without running a detector.")
-        self.wizard_step_buttons.append(manual_t0)
-        layout.addWidget(manual_t0)
         layout.addWidget(joint_wizard_button)
         for button in (self.wizard_button, *self.wizard_step_buttons):
             button.setEnabled(False)
@@ -1137,9 +1131,9 @@ class Assistant(QWidget):
     def save_wizard_state(self, **updates):
         write_project(self.project, dict(self.snapshot(), **updates))
         self.loaded_state.update(updates)
-        if self.companion is not None and "joint_region_brush" in updates:
+        if self.companion is not None and {"joint_region_brush", "segmentation_brush"} & updates.keys():
             self.companion.brush_key = None
-        if self.companion is not None and {"joint_region_map", "joint_region_brush", "junction_tiller_map", "shoot_transition", "junction_slot", "talles"} & updates.keys():
+        if self.companion is not None and {"joint_region_map", "joint_region_brush", "segmentation_brush", "junction_tiller_map", "shoot_transition", "junction_slot", "talles"} & updates.keys():
             self.sync_shoot_zone()
         if self.companion is not None and {"grain_surface", "junction_slot", "talles"} & updates.keys():
             self.sync_grain_zone()
@@ -1174,13 +1168,12 @@ class Assistant(QWidget):
 
     def sync_shoot_zone(self, *args):
         from . import brush_map
-        for field,label in ((brush_map.FIELD,"Shoot"),(brush_map.JOINT,"Junction")):
-            record = self.loaded_state.get(field)
-            for button in getattr(self,"wizard_step_buttons",()):
-                original = button.property("stageLabel")
-                if original and original.split(" ·")[0] == label:
-                    outdated = record is not None and record.get("model_revision") != brush_map.version(field)
-                    button.setText(original + (" · ↻ model updated" if outdated else ""))
+        record = self.loaded_state.get(brush_map.JOINT)
+        for button in getattr(self,"wizard_step_buttons",()):
+            original = button.property("stageLabel")
+            if original == "Segmentation":
+                outdated = record is not None and record.get("model_revision") != brush_map.version(brush_map.JOINT)
+                button.setText(original + (" · ↻ model updated" if outdated else ""))
         if self.companion is None:
             return
         from .shoot_transition import saved_annotation
@@ -1202,15 +1195,19 @@ class Assistant(QWidget):
         key = (self.project,tuple(keys)) if keys else None
         if key != self.companion.brush_key:
             try:
-                grids = {field:brush_map.load(self,corrected=True,field=field) for field,_ in keys}
-                grid = brush_map.fuse(grids.get(brush_map.JOINT),grids.get(brush_map.FIELD))
+                fields = dict(keys)
+                joint = None
+                if brush_map.JOINT in fields:
+                    shoot = brush_map.load(self) if brush_map.FIELD in fields else None
+                    joint = brush_map.load(self, corrected=True, field=brush_map.JOINT, legacy_shoot=shoot)
+                grid = brush_map.fuse(joint, None)
             except (OSError,ValueError,KeyError) as exc:
                 self.companion.set_brush_region(None,None)
                 self.message(f"Saved tissue map unavailable in 3D: {exc}")
             else:
                 self.companion.set_brush_region(key,grid)
-                if brush_map.FIELD in grids and brush_map.JOINT not in grids:
-                    self.message("Atlas: Shoot alone cannot identify roots. Run Junction → Segment root / junction / grain.")
+                if brush_map.FIELD in fields and brush_map.JOINT not in fields:
+                    self.message("Atlas: Shoot alone cannot identify roots. Run Segmentation → Predict segmentation.")
 
     @property
     def junction_slot(self):

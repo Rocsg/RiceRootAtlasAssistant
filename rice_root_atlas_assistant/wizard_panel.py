@@ -47,7 +47,7 @@ class PlantWizard(QDialog):
         super().__init__(editor)
         size_editor(self)
         self.setWindowTitle({
-            None: "Plant wizard · background, stake, T0, shoot boundary, grain, stones and junction mask",
+            None: "Plant wizard · background, stake, junction center, stones and segmentation",
             "background": "Redefine background",
             "stake": "Redefine stake",
             "junction": "Redefine center",
@@ -55,7 +55,7 @@ class PlantWizard(QDialog):
             "shoot": "Redefine shoot boundary",
             "grain": "Redefine grain",
             "stones": "Review stones",
-            "junction_mask": "Root, junction and grain segmentation",
+            "junction_mask": "Segmentation · roots, grain, junction, tillers and leaves",
         }[only])
         self.setModal(True)
         self.editor = editor
@@ -754,7 +754,7 @@ class PlantWizard(QDialog):
                     self.editor.accept_wizard_junction(self.junction_point)
                 self.log_event("Root-shoot junction confirmed and saved as T0.")
                 if self.only is None:
-                    self.to_shoot()
+                    self.to_stones()
                 else:
                     self.accept()
             elif self.stage == "shoot":
@@ -792,7 +792,7 @@ class PlantWizard(QDialog):
                     views.apply_pending_contours()
                 updates = {}
                 if views.brush_dirty:
-                    updates[shoot_brush.JOINT_FIELD] = list(views.brush.stamps)
+                    updates[shoot_brush.SEGMENTATION] = list(views.brush.stamps)
                 if views.mask_dirty or not updates:
                     record = views.annotation()
                     validate_annotation(record, self.editor.volume.shape)
@@ -986,7 +986,7 @@ class PlantWizard(QDialog):
             self.show_junction_point(point)
             if self.editor.stakes:
                 self.review_action("Re-run T0 detector", lambda: self.to_junction(redetect=True))
-            elif self.editor.junction_slot is not None:
+            if self.editor.junction_slot is not None:
                 self.review_action("Edit T0 manually", lambda: self.edit_junction_manually(point))
             self.apply.setText("Confirm existing root-shoot junction")
             self.apply.setEnabled(True)
@@ -1294,7 +1294,7 @@ class PlantWizard(QDialog):
         self.stone_results = []
         self.stone_preview_mask = None
         self.stage = "stones"
-        self.setWindowTitle("Plant wizard · Step 6 of 7: Stones")
+        self.setWindowTitle("Plant wizard · Step 4 of 5: Stones")
         for control in (self.manual, self.inspect, self.zoom, self.correct, self.material, self.margin):
             control.hide()
         self.zoom.setChecked(False)
@@ -1452,7 +1452,7 @@ class PlantWizard(QDialog):
 
         self.stage = "junction_mask"
         if self.only is None:
-            self.setWindowTitle("Plant wizard · Step 7 of 7: Root, junction and grain segmentation")
+            self.setWindowTitle("Plant wizard · Step 5 of 5: Segmentation")
         for control in (self.preview, self.slider, self.position, self.manual, self.inspect,
                         self.zoom, self.correct, self.material, self.margin):
             control.hide()
@@ -1464,7 +1464,7 @@ class PlantWizard(QDialog):
         self.apply.setEnabled(False)
         editor = self.editor
         if editor.junction_slot is None:
-            self.status.setText("Confirm the junction as T0 in Center before editing the junction mask.")
+            self.status.setText("Confirm T0 in Junction center before editing the segmentation.")
             return
         t0 = list(editor.tillers[editor.junction_slot-1])
         voxel_um = editor.fit_fields[0].value()

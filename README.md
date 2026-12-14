@@ -73,21 +73,36 @@ Le wizard et l’éditeur d’ellipse s’ouvrent en grand sur l’écran de tra
 Maximiser la fenêtre ou tirer un bord agrandit les images, y compris les
 coupes synchronisées, les cartes de scores et la vue 3D du grain.
 Les boutons en dessous lancent une seule étape : **Background**
-pour le fond, **Stake** pour le tuteur, **Center** pour
-poser ou revoir le T0, et **Shoot**
-pour reprendre l'annotation du début des talles à partir de T0. **Grain**
-ouvre directement l’éditeur 3D du grain autour de T0. **Stones** ouvre la recherche
-de cailloux ; **Junction** ouvre le masque 3D de la jonction (distinct du point T0).
+pour le fond, **Stake** pour le tuteur, **Junction center** pour poser ou revoir T0,
+**Stones** pour les cailloux et **Segmentation** pour les tissus autour de T0.
+
+**Segmentation → Paint tissues** remplace les anciens raccourcis Shoot, Grain et Junction.
+Peindre dans les trois coupes avec **Disk** (coupe active) ou **Ball** (boule 3D) :
+racines en magenta, jonction en jaune, graine en vert, talles et feuilles en orange,
+fond en bleu. La gomme retire un exemple ; elle ne marque pas le fond. Enregistrer
+avec **Save brush annotations**. L’onglet **Junction contours** reste disponible.
+
+Les anciens projets sont fusionnés à la lecture, sans réécriture des originaux.
+Dans le cube de 40 mm autour de T0, les axes de racines validés, les contours
+manuels de jonction et la surface de graine confirmée compatible fournissent
+des exemples là où une seule géométrie désigne le tissu. Les anciens pinceaux
+priment sur ces géométries. Shoot peut préciser une jonction en talle, mais ne
+remplace pas une racine, une graine ou un fond explicitement peints. Les nouveaux
+traits ont toujours priorité. Une prédiction seule ne devient jamais un exemple.
+
+**Shared models → Train segmentation** lit directement ces exemples, sans avoir
+à rouvrir chaque projet. Il faut des exemples des cinq classes dans les plantes
+d’entraînement. Les anciens poids restent lisibles mais ne prédisent pas la
+nouvelle classe avant réentraînement.
 
 **Scan sans tuteur (p. ex. HOLLOW STATIC).** Ouvrir **Background** et confirmer
-le fond, puis cliquer sur **Place T0 manually…**, sous la rangée **Background / Stake / Center**.
-Ce bouton ne lance jamais le détecteur, même si le projet contient déjà un masque.
+le fond, puis cliquer sur **Junction center**.
 Cliquer dans une coupe **XY, XZ ou YZ** de cette fenêtre pour placer la croix verte,
 puis cliquer sur **Save T0**. La fenêtre se ferme
 avec **T0** sélectionné. Cliquer au centre d'une racine, puis utiliser
 **Track downward** ou **Track upward**, sans passer par les autres étapes.
-Pour déplacer un T0 déjà enregistré, rouvrir **Place T0 manually…**.
-Si le détecteur de **Center** échoue, la même saisie manuelle s'ouvre.
+Pour déplacer un T0 déjà enregistré, rouvrir **Junction center**.
+Si le détecteur échoue, la même saisie manuelle s'ouvre.
 
 **Close** quitte
 la prévisualisation sans enregistrer la proposition.
@@ -209,13 +224,17 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    le modèle. **Confirm existing root-shoot junction** réutilise cette
    annotation comme T0 : ses racines passent sous T0 sans changer de tracé.
    Les racines des autres talles gardent leur association. Ce mode temporaire
-   concerne le wizard complet. Le raccourci **Center** affiche aussi le T0
+   concerne le wizard complet. Le raccourci **Junction center** affiche aussi le T0
    confirmé s'il existe ; avec un masque de tuteur, **Re-run T0 detector**
    demande une nouvelle proposition.
    Les fenêtres d’édition du wizard, y compris les éditeurs d’ellipse et
    de points par talle, disposent du bouton système **Agrandir / Restaurer**.
    Avec le réglage habituel du bureau, un double-clic sur la barre de titre
    bascule entre les deux tailles sans valider l’annotation.
+
+**Référence historique :** les sections Shoot et Grain ci-dessous décrivent les
+anciens outils et leurs données. Le wizard actuel passe directement de T0 à
+Stones puis à Segmentation.
 
 4. **Début des talles.** Pour annoter une frontière qui varie selon la talle,
    **Shoot → Paint junction / tiller tissue…** permet de marquer directement des exemples
