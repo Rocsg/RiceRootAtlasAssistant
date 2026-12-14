@@ -41,6 +41,7 @@ def measure(library):
 
 
 def overview(library):
+    from .population import indexed_folder
     from .shared_model import catalogue, POPULATION
     lines = []
     try:
@@ -50,7 +51,7 @@ def overview(library):
     for record in populations.values():
         folder = Path(record["folder"])
         try:
-            if not (folder/POPULATION).is_file():
+            if not (folder/POPULATION).is_file() and not indexed_folder(folder):
                 lines.append(f"{folder.name} · offline")
                 continue
             cache = folder/"training-cache"

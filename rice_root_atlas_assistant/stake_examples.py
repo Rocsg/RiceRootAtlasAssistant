@@ -9,7 +9,7 @@ from scipy.ndimage import map_coordinates
 import tifffile
 
 from . import shared_model, stake
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population as read_population
 from .project import read_project
 from .tiff_properties import DEFAULT_SETTINGS_UM, prepare_calibration, voxel_size_um
 

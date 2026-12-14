@@ -9,7 +9,7 @@ from scipy.special import expit
 import tifffile
 
 from . import junction, junction_mask, shoot_brush, stake
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population
 from .project import _write_json, read_project
 from .ray_pick import section_masks
 from .shared_model import catalogue, library_folder
@@ -186,7 +186,7 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
     populations = catalogue(library)
     for key in selected:
         folder = Path(populations[key]["folder"])
-        pop = read_population(folder)
+        pop = training_population(folder)
         for plant in pop["plants"]:
             group = str(folder), specimen(plant["id"])
             for rel in (plant["project"], *plant.get("associated", {}).values()):

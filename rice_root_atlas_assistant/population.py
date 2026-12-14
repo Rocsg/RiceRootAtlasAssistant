@@ -170,10 +170,32 @@ def _shape(source, expected=None, *, header_only=False):
     return shape
 
 
+def indexed_folder(folder):
+    from .disk_inventory import PROJECTS
+    from .disk_projects import INDEX
+
+    folder = Path(folder)
+    return (folder.name == "projets" and folder.parent.parent.name == PROJECTS
+            and (folder.parent / INDEX).is_file() and not (folder / POPULATION).exists())
+
+
+def training_population(folder):
+    if not indexed_folder(folder):
+        return read_population(folder)
+    from .disk_inventory import CampaignRef
+    from .disk_projects import indexed_population
+
+    campaign = Path(folder).parent
+    disk = campaign.parent.parent
+    return indexed_population(disk.parent, CampaignRef(disk.name, campaign.name))
+
+
 def source_allowed(root, data, source):
     source = source.resolve()
     if data.get("disk_campaign"):
         from .disk_inventory import CampaignRef, PROJECTS
+        if indexed_folder(root) and data["disk_campaign"] == root.parent.name:
+            root = root.parent
         if root.parent.name != PROJECTS:
             raise ValueError("Attached population is outside its disk project folder.")
         disk = root.parent.parent

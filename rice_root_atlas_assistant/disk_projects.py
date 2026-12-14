@@ -2,12 +2,12 @@
 import json
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from . import admin
 from .disk_inventory import CampaignRef, PROJECTS, _relative, scan_disks
 from .population import POPULATION, _shape, read_population
-from .project import MANIFEST, _write_json, write_project
+from .project import ANNOTATION_FIELDS, MANIFEST, _write_json, write_project
 
 
 INDEX = "volume-index.json"
@@ -77,7 +77,33 @@ def legacy_populations(disk):
                 yield folder
 
 
-def mounted_populations(root):
+def indexed_population(root, ref, *, issues=None):
+    folder = ref.resolve(root, projects=True)
+    plants = []
+    fields = set(ANNOTATION_FIELDS) - {"junction_tiller_map", "joint_region_map"}
+    for relative in read_index(folder):
+        project = volume_project_name(relative)
+        manifest = f"projets/{project}/{MANIFEST}"
+        if not (folder / manifest).is_file():
+            continue
+        try:
+            path = ref.resolve(root, projects=True, relative=manifest)
+            state = json.loads(path.read_bytes())
+            if not any(state.get(field) for field in fields):
+                continue
+            source = ref.resolve(root, relative=relative)
+            if (path.parent / state["source"]).resolve() != source.resolve():
+                raise ValueError(f"Project does not match indexed TIFF: {path}")
+            plants.append(dict(id=relative, project=project, metadata={}))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            if issues is None:
+                raise ValueError(f"{manifest}: {exc}") from exc
+            issues.append(f"{manifest}: {exc}")
+    key = uuid5(NAMESPACE_URL, f"rice-atlas:volumes/{ref.disk}/{ref.campaign}").hex
+    return dict(type="population", version=1, population_id=key, disk_campaign=ref.campaign, plants=plants)
+
+
+def mounted_populations(root, *, individual=None):
     """Return population folders from the mounted project inventory and any scan issues."""
     folders, issues = [], []
     for disk in scan_disks(root):
@@ -89,6 +115,16 @@ def mounted_populations(root):
         except (OSError, ValueError) as exc:
             issues.append(str(exc))
         for campaign in disk.campaigns:
+            if individual is not None:
+                ref = campaign.ref
+                try:
+                    population = indexed_population(root, ref, issues=issues)
+                    if population["plants"]:
+                        individual[population["population_id"]] = ref
+                except FileNotFoundError:
+                    pass
+                except (OSError, ValueError) as exc:
+                    issues.append(str(exc))
             if not campaign.populations:
                 continue
             try:

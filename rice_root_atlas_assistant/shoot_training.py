@@ -8,7 +8,7 @@ from scipy import ndimage as ndi
 import tifffile
 
 from . import shoot_model as net
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population as read_population
 from .project import read_project
 from .shoot_transition import CONTEXT_UM, ShootCrop, locate, saved_annotation, target_score
 from .shared_model import catalogue

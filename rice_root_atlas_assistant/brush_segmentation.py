@@ -6,7 +6,7 @@ import numpy as np
 import tifffile
 
 from . import joint_segformer3d as joint, shoot_brush as brush, tiller_surface as radial
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population as read_population
 from .project import read_project
 from .shared_model import catalogue, library_folder
 from .model_selection import inference_file

@@ -13,7 +13,7 @@ import numpy as np
 from . import neural_tracker as net
 from . import model_selection
 from . import tail_ranker, training_cache
-from .population import POPULATION, read_population, source_allowed
+from .population import POPULATION, indexed_folder, read_population, source_allowed, training_population
 from .project import _write_json, read_project
 from .tiff_properties import DEFAULT_SETTINGS_UM, prepare_calibration, voxel_size_um
 from .training_log import TrainingLog
@@ -46,7 +46,7 @@ def register(folder, library, *, known_only=False):
     if known_only and not os.access(library, os.W_OK) and library.exists():
         return
     folder = Path(folder).resolve()
-    pop = read_population(folder)
+    pop = training_population(folder)
     key = pop.get("population_id")
     if key is None:
         if known_only:
@@ -56,7 +56,7 @@ def register(folder, library, *, known_only=False):
     dest = library/"populations"/(_key(key)+".json")
     if known_only and not dest.exists():
         return
-    record = dict(folder=str(folder), name=folder.name)
+    record = dict(folder=str(folder), name=folder.parent.name if indexed_folder(folder) else folder.name)
     if not dest.exists() or _read(dest) != record:
         dest.parent.mkdir(parents=True, exist_ok=True)
         _write_json(dest, record)
@@ -112,7 +112,7 @@ def root_keys(roots):
 
 
 def _extract(library, folder, key, encoder, check, report, *, tune_tail=False):
-    pop = read_population(folder)
+    pop = training_population(folder)
     if pop.get("population_id") != key:
         raise ValueError(f"La population de {folder} a changé. Relocaliser la source.")
     records = []
@@ -277,7 +277,7 @@ def _train_candidate(library, selected, *, budget, cancelled, report, on_epoch, 
         source = known[key]
         folder = Path(source["folder"])
         report(f"Population {i}/{len(keys)} : {folder.name}.")
-        if not (folder/POPULATION).is_file():
+        if not (folder/POPULATION).is_file() and not indexed_folder(folder):
             raise ValueError(f"Population offline: {folder}. Reconnect or deselect it before training.")
         records = _extract(library, folder, key, encoder, check, report, tune_tail=tune_tail)
         batches = []

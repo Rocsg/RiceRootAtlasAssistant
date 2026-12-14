@@ -12,7 +12,7 @@ import tifffile
 from . import junction, neural_tracker as net, stake
 from .grain import annotation_bounds, bounds
 from .grain_mask import exclude_near_triangle, mesh_mask
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population as read_population
 from .project import read_project
 from .ray_pick import section_masks
 from .shared_model import catalogue

@@ -61,7 +61,7 @@ class SharedPanel(QDialog):
         scroll.setFrameShape(QScrollArea.NoFrame)
         scroll.setWidget(controls)
         splitter.addWidget(scroll)
-        controls_layout.addWidget(QLabel("Choose the populations to train on:"))
+        controls_layout.addWidget(QLabel("Training campaigns and populations:"))
         self.pops = QListWidget()
         self.pops.setMaximumHeight(96)
         controls_layout.addWidget(self.pops)
@@ -171,8 +171,13 @@ class SharedPanel(QDialog):
         records = lib.catalogue(self.library)
         known_paths = {Path(record["folder"]): key for key, record in records.items()}
         self.discovered = {}
+        self.individual = {}
         try:
-            folders, issues = mounted_populations(inventory_root())
+            folders, issues = mounted_populations(inventory_root(), individual=self.individual)
+            for key, ref in self.individual.items():
+                folder = ref.resolve(inventory_root(), projects=True) / "projets"
+                self.discovered[key] = folder
+                records[key] = dict(folder=str(folder), name=f"{ref.campaign} · {ref.disk}")
         except (OSError, ValueError) as exc:
             folders, issues = [], [str(exc)]
         for folder in folders:
@@ -208,7 +213,7 @@ class SharedPanel(QDialog):
             self.pops.clear()
             for key, record in records.items():
                 path = Path(record["folder"])
-                offline = "" if (path/POPULATION).is_file() else " · source not found"
+                offline = "" if key in self.individual or (path/POPULATION).is_file() else " · source not found"
                 item = QListWidgetItem(f"{record['name']}{offline}", self.pops)
                 item.setToolTip(str(path))
                 item.setData(Qt.UserRole, key)
@@ -312,7 +317,7 @@ class SharedPanel(QDialog):
         self.storage.refresh()
         selected = sorted(self.selected())
         if not selected:
-            QMessageBox.information(self, "Shared model", "Select at least one population.")
+            QMessageBox.information(self, "Shared model", "Select at least one campaign or population.")
             return
         try:
             selected = sorted({

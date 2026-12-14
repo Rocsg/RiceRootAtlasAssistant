@@ -8,7 +8,7 @@ import numpy as np
 import tifffile
 
 from . import junction as j
-from .population import read_population, source_allowed
+from .population import source_allowed, training_population as read_population
 from .project import _write_json, read_project
 from .shared_model import catalogue, library_folder
 from .stake_examples import accepted
