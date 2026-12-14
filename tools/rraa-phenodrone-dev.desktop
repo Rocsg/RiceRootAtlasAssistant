@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Rice Root Atlas Assistant (DEV)
+Exec=/bin/bash /home/romain/.local/opt/RiceRootAtlasAssistant-dev/tools/rraa-phenodrone-dev.sh
+Icon=/home/romain/.local/opt/RiceRootAtlasAssistant-dev/assets/rraa-phenodrone-dev.svg
+Terminal=false
+Categories=Science;Biology;
