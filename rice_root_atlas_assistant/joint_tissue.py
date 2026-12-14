@@ -26,22 +26,32 @@ def exclusive(valid, masks):
     return labels
 
 
-def joint_labels(state, record, axes, step, pitch, valid, background):
+def joint_labels(state, record, axes, step, pitch, valid, background, *, stamps=()):
     root = np.zeros_like(valid)
     origin = np.array([a[0] for a in axes])
     for r in state["racines"]:
         if (r.get("review") or {}).get("path"):
             cells = jd.axis_cells((np.asarray(r["path"])-origin)/step, valid.shape, pitch_um=pitch)
             root[tuple(cells)] = True
-    tissue, reviewed = jd.tissue_labels(record, axes, step)
+    if record is not None:
+        tissue, reviewed = jd.tissue_labels(record, axes, step)
+        t0, voxel = record["t0_zyx"], record["voxel_um"]
+    else:
+        tissue = reviewed = np.zeros_like(valid)
+        t0 = state["talles"][state["junction_slot"]-1]
+        voxel = state["spline_settings_um"][0]
     grain = np.zeros_like(valid)
     g = state.get("grain_surface")
-    if (g and g["status"] == "confirmed" and g["t0_zyx"] == record["t0_zyx"]
-            and g["voxel_um"] == record["voxel_um"]):
+    if (g and g["status"] == "confirmed" and g["t0_zyx"] == t0 and g["voxel_um"] == voxel):
         grain = mesh_mask((np.asarray(g["vertices_zyx"])-origin)/step,
                           np.asarray(g["faces"]), valid.shape)
         # Only use the reviewed junction extent and a confirmed grain for complement negatives.
         background = background | reviewed
+    if stamps:
+        from .brush_segmentation import apply_joint_brush
+        labels = exclusive(valid, (np.zeros_like(valid), root, tissue, grain))
+        apply_joint_brush(labels, stamps, origin, step, valid)
+        return labels
     r = int(np.ceil(ROOT_NEGATIVE_MARGIN_UM/pitch))
     dz, dy, dx = np.ogrid[-r:r+1, -r:r+1, -r:r+1]
     guard = (dz*dz+dy*dy+dx*dx)*pitch**2 < ROOT_NEGATIVE_MARGIN_UM**2
@@ -123,17 +133,24 @@ def train_and_activate(library, selected, *, cancelled, progress):
     progress("Activated joint tissue pilot fitted on all contributing plants; binary models unchanged.")
 
 
-def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, *, check, progress):
-    model = json.loads(jd.checkpoint(KIND).read_text(encoding="utf-8"))
-    if (model.get("version"), model.get("classes"), model.get("pitch_um")) != (1, list(CLASSES), jd.PITCH_UM):
+def load_weights(path):
+    model = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(model, dict) or (model.get("version"), model.get("classes"), model.get("pitch_um")) != (1, list(CLASSES), jd.PITCH_UM):
         raise ValueError("Incompatible joint tissue checkpoint. Retrain the joint tissue model.")
+    weights = np.asarray(model["weights"], dtype=np.float32)
+    if weights.ndim != 2 or weights.shape[1] != len(CLASSES) or not np.isfinite(weights).all():
+        raise ValueError("Invalid joint tissue weights. Retrain the joint tissue model.")
+    return weights
+
+
+def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, *, check, progress):
+    weights = load_weights(jd.checkpoint(KIND))
     progress("Classifying root, junction, grain and background around T0…")
     axes = jd.crop_axes(t0, voxel_um)
     pitch = jd.PITCH_UM/voxel_um
     image, valid = jd.image_crop(volume, axes, pitch, stakes, noise, check)
     x = features(image, check)
-    weights = np.asarray(model["weights"], dtype=np.float32)
-    if weights.shape != (x.shape[-1], len(CLASSES)) or not np.isfinite(weights).all():
+    if weights.shape[0] != x.shape[-1]:
         raise ValueError("Invalid joint tissue weights. Retrain the joint tissue model.")
     labels = (x @ weights).argmax(axis=-1).astype(np.int8)
     labels[~valid] = -1

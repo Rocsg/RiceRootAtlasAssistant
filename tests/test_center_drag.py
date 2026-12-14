@@ -20,6 +20,83 @@ from rice_root_atlas_assistant.widget import Assistant
 @unittest.skipUnless(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"),
                      "Requires a Qt/OpenGL display")
 class CenterDragTests(unittest.TestCase):
+    def test_quick_click_target_then_track_both_sides_and_accept(self):
+        from tempfile import TemporaryDirectory
+        from time import monotonic
+        from types import SimpleNamespace
+
+        app = QApplication.instance() or QApplication([])
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            source = folder/"tube.tif"
+            z, y, x = np.ogrid[:141, :60, :60]
+            tube = (z >= 8) & (z <= 134) & ((y-30)**2+(x-30)**2 <= 36)
+            tifffile.imwrite(source, tube.astype("uint8")*150)
+            write_project(folder, dict(version=1, source=str(source), shape=list(tube.shape),
+                                       talles=[[4, 30, 30]], junction_slot=1, racines=[], brouillon=None))
+            a = Assistant(ViewerModel())
+            with patch.object(Companion, "request_overview"):
+                a.resume(folder)
+            try:
+                a.fit_fields[0].setValue(25)
+                c = a.companion
+                actions = c.root_actions
+                app.processEvents()
+
+                def wait():
+                    deadline = monotonic()+10
+                    while (actions.worker is not None or a.center_flow.cancel is not None
+                           or a.center_flow.growing is not None):
+                        app.processEvents()
+                        self.assertLess(monotonic(), deadline)
+
+                def gesture(delta):
+                    event = SimpleNamespace(type="mouse_press", modifiers=(), button=1,
+                                            pos=np.array([20., 100.]))
+                    callback = c.pick_tiller(None, event)
+                    next(callback)
+                    event.pos = event.pos + delta
+                    event.type = "mouse_release"
+                    list(callback)
+
+                with patch.object(c, "tiller_layer", None), patch.object(c, "voxel_at",
+                        return_value=np.array([70, 30, 33])):
+                    gesture(8)
+                    self.assertTrue(actions.buttons["target"].isHidden())
+                    gesture(0)
+                    self.assertFalse(actions.buttons["target"].isHidden())
+                    self.assertEqual(actions.buttons["target"].x(), 70)
+                    self.assertEqual(actions.timer.interval(), 5000)
+                    actions.timer.timeout.emit()
+                    self.assertTrue(actions.buttons["target"].isHidden())
+                    gesture(0)
+                    actions.buttons["target"].click()
+                    wait()
+                    self.assertTrue(actions.cylinder.visible, a.status.text())
+                    actions.buttons[1].click()
+                    wait()
+                    self.assertTrue(actions.buttons[1].isHidden())
+                    self.assertFalse(actions.buttons[-1].isHidden())
+                    with patch.object(c, "voxel_at", return_value=np.array([89, 30, 32])):
+                        gesture(0)
+                        wait()
+                    self.assertFalse(actions.buttons[1].isHidden(), a.status.text())
+                    actions.buttons[1].click()
+                    wait()
+                    upper = a.proposal.copy()
+                    self.assertIn([89, 30, 30], upper[a.anchors].tolist())
+                    actions.buttons[-1].click()
+                    wait()
+                    np.testing.assert_equal(a.proposal[-len(upper):], upper)
+                    self.assertFalse(actions.buttons["accept"].isHidden())
+                    with patch.object(a.center_flow, "maybe_train"):
+                        actions.buttons["accept"].click()
+                    self.assertEqual(len(read_project(folder)["racines"]), 1)
+                    self.assertTrue(all(button.isHidden() for button in actions.buttons.values()))
+            finally:
+                a.retire()
+                a.close()
+
     def test_shift_pick_xy_restart_both_sides_and_undo(self):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
@@ -74,7 +151,7 @@ class CenterDragTests(unittest.TestCase):
                     np.testing.assert_equal(a.growth_marker.data[0],raw[idx+1])
                     self.assertIsNone(a.center_flow.cancel)
                     a.marker.add(target)
-                    self.assertIn("Calcul en cours",c.tracking_status.text())
+                    self.assertEqual(c.tracking_status.text(), "Calculating…")
                     until = monotonic()+8
                     while a.center_flow.growing is not None or a.center_flow.cancel is not None:
                         app.processEvents()

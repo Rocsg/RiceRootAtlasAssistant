@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -9,10 +10,17 @@ from .anatomy import calibration_midpoint
 from .core import root_names
 from . import shoot_points, shoot_brush
 from .annotation_history import HISTORY, updated_history, validate_history
+from .observations import append_event
 from .stake import absence_from_marks
 
 
 MANIFEST = "projet-racines.json"
+ANNOTATION_FIELDS = (
+    "background_noise", "tuteurs", "talles", "junction_slot", "racines",
+    "anatomy_threshold", "anatomy_references", "shoot_transition", shoot_points.FIELD,
+    "grain_surface", "stone_mask", "junction_mask", shoot_brush.FIELD,
+    shoot_brush.JOINT_FIELD, "junction_tiller_map", "joint_region_map",
+)
 
 
 def apply_pending_refit(folder,state,volume):
@@ -49,13 +57,15 @@ def apply_pending_refit(folder,state,volume):
 
 
 def write_project(folder, state, *, create=False, annotation_modes=None):
+    if shoot_brush.JOINT_FIELD in state:
+        shoot_brush.validate(state[shoot_brush.JOINT_FIELD], state["shape"], joint=True)
     if shoot_brush.FIELD in state:
         shoot_brush.validate(state[shoot_brush.FIELD],state["shape"])
     if shoot_points.FIELD in state:
         shoot_points.validate_groups(state[shoot_points.FIELD], state.get("shape"))
     dest = Path(folder) / MANIFEST
-    if not create and dest.is_file():
-        previous = json.loads(dest.read_text(encoding="utf-8"))
+    previous = None if create or not dest.is_file() else json.loads(dest.read_text(encoding="utf-8"))
+    if previous is not None:
         history = updated_history(previous, state, annotation_modes or {})
         if history:
             state = dict(state, **{HISTORY: history})
@@ -66,6 +76,17 @@ def write_project(folder, state, *, create=False, annotation_modes=None):
     if HISTORY in state:
         validate_history(state[HISTORY])
     _write_json(dest, state, create=create)
+    changes = []
+    for field in ANNOTATION_FIELDS:
+        default = [] if field in ("tuteurs", "talles", "racines") else None
+        if (previous or {}).get(field, default) != state.get(field, default):
+            changes.append(field)
+    if previous is None or changes:
+        action = "project_created" if previous is None else "annotations_saved"
+        try:
+            append_event(folder, action, fields=changes)
+        except (OSError, ValueError):
+            logging.getLogger(__name__).exception("Project saved, but its journal could not be updated: %s", folder)
 
 
 def _write_json(dest, state, *, create=False):
@@ -177,6 +198,8 @@ def read_project(folder, *, preserve_legacy=False):
             shoot_points.validate_groups(data[shoot_points.FIELD], shape)
         if shoot_brush.FIELD in data:
             shoot_brush.validate(data[shoot_brush.FIELD],shape)
+        if shoot_brush.JOINT_FIELD in data:
+            shoot_brush.validate(data[shoot_brush.JOINT_FIELD], shape, joint=True)
         if data.get("grain_surface") is not None:
             from .grain import validate_annotation as validate_grain
             validate_grain(data["grain_surface"], shape)

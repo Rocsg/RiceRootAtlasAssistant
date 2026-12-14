@@ -424,6 +424,8 @@ class Assistant(QWidget):
         self.cut_button.setEnabled(active)
         self.inspect_path_button.setToolTip(warning or "Review and correct the path in slices.")
         self.undo_button.setEnabled(active and self.previous is not None)
+        if self.companion is not None and self.companion.root_actions is not None:
+            self.companion.root_actions.refresh()
 
     def update_spline(self):
         if self.proposal is not None and self.manual_preview is not None:
@@ -986,6 +988,9 @@ class Assistant(QWidget):
             self.unrolled.close()
         c = self.companion
         if c is not None:
+            if c.root_actions is not None:
+                c.root_actions.dispose()
+                c.root_actions = None
             if hasattr(self.viewer, "window"):
                 self.viewer.window._qt_viewer.canvas._scene_canvas.events.draw.disconnect(self.sync_xy_frame)
             if keep_companion:
@@ -1132,7 +1137,9 @@ class Assistant(QWidget):
     def save_wizard_state(self, **updates):
         write_project(self.project, dict(self.snapshot(), **updates))
         self.loaded_state.update(updates)
-        if self.companion is not None and {"joint_region_map","junction_tiller_map", "shoot_transition", "junction_slot", "talles"} & updates.keys():
+        if self.companion is not None and "joint_region_brush" in updates:
+            self.companion.brush_key = None
+        if self.companion is not None and {"joint_region_map", "joint_region_brush", "junction_tiller_map", "shoot_transition", "junction_slot", "talles"} & updates.keys():
             self.sync_shoot_zone()
         if self.companion is not None and {"grain_surface", "junction_slot", "talles"} & updates.keys():
             self.sync_grain_zone()
@@ -1377,6 +1384,8 @@ class Assistant(QWidget):
         self.refresh_views()
 
     def connect_companion(self):
+        from .root_actions import RootActions
+        self.companion.root_actions = RootActions(self)
         self.refresh_tracking_status()
         self.sync_stake_color()
         if self.stones is not None:
@@ -1579,6 +1588,8 @@ class Assistant(QWidget):
     def refresh_tracking_status(self):
         if self.companion is None:
             return
+        if self.companion.root_actions is not None:
+            self.companion.root_actions.refresh()
         label = self.companion.tracking_status
         text = ("Calculating…" if self.initial_tracking or self.center_flow.cancel is not None
                 else "Tracking paused · choose center in XY" if self.slice_edit is not None else "")
@@ -1800,22 +1811,23 @@ class Assistant(QWidget):
         return dict(path=[start,tiller] if start!=tiller else [start],last_tracked=0,
                     reason="estimated connection toward the tiller",kind="estimated",width_ratio=.5)
 
-    def directional_start(self,point,sign,inward):
+    def directional_start(self,point,sign,inward,heading=None):
         voxel_um,radius_um = (field.value() for field in self.fit_fields[:2])
         path = np.asarray(list(trace_steps(self.volume,point,self.tillers[self.tiller.currentIndex()],
-                    heading=[sign,0,0],initial_z=sign,inward=inward,roots=self.roots,
+                    heading=[sign,0,0] if heading is None else heading,
+                    initial_z=sign if heading is None else None,inward=inward,roots=self.roots,
                     max_points=5,report=self.journal,voxel_um=voxel_um,radius_um=radius_um)))
         if len(path)<2:
             raise ValueError("Cannot start in this direction from the initial point; check the slice and TIFF boundary.")
         return path
 
-    def _propose(self, *, interior,z_sign=None):
+    def _propose(self, *, interior,z_sign=None,target=None):
         if self.center_flow.worker is not None and self.center_flow.importing:
             raise ValueError("Wait for the network import to finish before starting tracking.")
         self.center_flow.refresh_shared_model()
         if not self.tillers:
             raise ValueError("Save the center of a tiller first.")
-        point = self.point()
+        point = self.point() if target is None else target.center
         use_network = bool(self.center_flow.tracking_version and self.center_flow.enabled.isChecked())
         tiller = self.tillers[self.tiller.currentIndex()]
         voxel_um,radius_um = (field.value() for field in self.fit_fields[:2])
@@ -1823,7 +1835,8 @@ class Assistant(QWidget):
         if z_sign is not None:
             inward_z = 1 if tiller[0]>=point[0] else -1
             inward = z_sign==inward_z
-            path = self.directional_start(point,z_sign,inward)
+            heading = target.heading(z_sign) if target is not None else None
+            path = self.directional_start(point,z_sign,inward,heading)
             if inward:
                 path = path[::-1].copy()
             index = len(path)-1 if inward else 0

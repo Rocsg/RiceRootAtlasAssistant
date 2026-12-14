@@ -1,9 +1,9 @@
 """Manual examples of junction and tiller tissue, independent of the radial model."""
 import numpy as np
-from qtpy.QtCore import QEvent, QRectF, Qt
-from qtpy.QtGui import QColor, QImage, QPainter, QPen, QPixmap
-from qtpy.QtWidgets import (QApplication, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
-                            QSpinBox, QVBoxLayout)
+from qtpy.QtCore import QEvent, QRectF, Qt, Signal
+from qtpy.QtGui import QColor, QIcon, QImage, QPainter, QPen, QPixmap
+from qtpy.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QPushButton,
+                            QSpinBox, QVBoxLayout, QWidget)
 
 from . import shoot_brush as brush, brush_map, brush_segmentation
 from .junction_views import JunctionSlice
@@ -16,13 +16,14 @@ class BrushSlice(JunctionSlice):
         dims = list(self.plane_axes)
         labels = brush.plane_labels(self.owner.stamps,self.axis,cursor[self.axis],
                                     self.start[dims],self.plane_shape)
-        rgba = self.owner.palette[labels]
-        if self.owner.grid is not None:
+        rgba = self.owner.brush_colors[labels]
+        if self.owner.grid is not None and (not self.owner.joint or self.owner.show_prediction.isChecked()):
             base = brush_map.plane(self.owner.grid,self.axis,cursor[self.axis],self.start,self.plane_shape)
-            inferred = (base!=0)&(labels==0)
-            rgba[inferred] = self.owner.palette[base[inferred]]
+            inferred = (base>0)&(labels==0)
+            rgba[inferred] = self.owner.brush_colors[base[inferred]]
             rgba[inferred,3] = 62
-            rgba[base==0] = 0
+            if not self.owner.joint:
+                rgba[base==0] = 0
         frame = image.convertToFormat(QImage.Format_RGB32)
         overlay = QImage(rgba.data,rgba.shape[1],rgba.shape[0],rgba.strides[0],QImage.Format_RGBA8888)
         painter = QPainter(frame)
@@ -39,12 +40,36 @@ class BrushSlice(JunctionSlice):
                 y,x = center[dims]-self.start[dims]+.5
                 sy,sx = pix.height()/frame.height(),pix.width()/frame.width()
                 painter = QPainter(pix)
-                painter.setPen(QPen(QColor(("#ffe000","#44dc40","#ffffff")[self.owner.classes.currentIndex()]),2))
+                label = self.owner.classes.currentData()
+                color = QColor(*map(int, self.owner.brush_colors[label, :3])) if label else QColor("white")
+                painter.setPen(QPen(color, 2))
                 painter.drawEllipse(QRectF((x-ry)*sx,(y-ry)*sy,2*ry*sx,2*ry*sy))
                 painter.end()
         return pix
 
     def eventFilter(self, watched, event):
+        if watched is self.image and self.owner.joint:
+            if (event.type() == QEvent.MouseButtonPress and event.button() in (Qt.LeftButton, Qt.RightButton)
+                    and not self.image.space_held and not event.modifiers() & Qt.ShiftModifier):
+                point = self.native_point(event.pos())
+                if point is not None:
+                    self.wheel_position = None
+                    self.owner.start_stroke(self, point, event.button() == Qt.RightButton)
+                return True
+            if self.owner.stroke_plane is self:
+                if event.type() == QEvent.MouseMove:
+                    point = self.native_point(event.pos())
+                    if point is not None:
+                        self.owner.extend_stroke(point)
+                    return True
+                if event.type() in (QEvent.MouseButtonRelease, QEvent.UngrabMouse, QEvent.Hide):
+                    if event.type() == QEvent.MouseButtonRelease:
+                        point = self.native_point(event.pos())
+                        if point is not None:
+                            self.owner.extend_stroke(point)
+                    self.owner.stroke_plane = None
+                elif event.type() == QEvent.Wheel:
+                    return True
         if watched is self.image and event.type()==QEvent.Wheel:
             self.wheel_position = event.pos()
         if watched is self.image and event.type()==QEvent.MouseButtonPress:
@@ -72,18 +97,15 @@ class BrushSlice(JunctionSlice):
         return super().eventFilter(watched,event)
 
 
-class BrushDialog(QDialog):
-    palette = np.array([[0,0,0,0],[255,224,0,110],[68,220,64,110]],np.uint8)
+class BrushControls:
+    joint = False
+    brush_colors = np.array([[0,0,0,0],[255,224,0,110],[68,220,64,110]],np.uint8)
 
-    def __init__(self, editor, parent=None, *, correction=False):
-        super().__init__(parent)
-        maximizable(self)
-        self.setWindowTitle("Generate and correct tissue map" if correction else "Paint junction / tiller tissue")
-        self.resize(1150,600)
+    def setup(self, editor, correction=False):
         self.editor = editor
         self.correction = correction
         self.grid = None
-        self.stamps = list(editor.loaded_state.get(brush.FIELD,[]))
+        self.stamps = list(editor.loaded_state.get(brush.JOINT_FIELD if self.joint else brush.FIELD, []))
         self.baseline = len(self.stamps)
         self.hover = None
         self.clicked_preview = False
@@ -94,7 +116,13 @@ class BrushDialog(QDialog):
         tools = QHBoxLayout()
         layout.addLayout(tools)
         self.classes = QComboBox()
-        self.classes.addItems(["Junction (yellow)","Tiller (green)","Erase to unknown"])
+        names = (["Root (magenta)", "Junction (yellow)", "Grain (green)", "Background (blue)"]
+                 if self.joint else ["Junction (yellow)", "Tiller (green)"])
+        for label, name in enumerate(names, 1):
+            swatch = QPixmap(14, 14)
+            swatch.fill(QColor(*map(int, self.brush_colors[label, :3])))
+            self.classes.addItem(QIcon(swatch), name, label)
+        self.classes.addItem("Eraser", 0)
         self.mode = QComboBox()
         self.mode.addItems(["Disk (active slice only)","Ball (3D)"])
         self.mode.setCurrentIndex(1)
@@ -104,6 +132,10 @@ class BrushDialog(QDialog):
         self.radius.setSuffix(" vox")
         for w in (self.classes,self.mode,QLabel("Radius:"),self.radius):
             tools.addWidget(w)
+        if self.joint:
+            self.show_prediction = QCheckBox("Show prediction")
+            self.show_prediction.setEnabled(False)
+            tools.addWidget(self.show_prediction)
         tools.addStretch()
         row = QHBoxLayout()
         layout.addLayout(row,1)
@@ -117,24 +149,29 @@ class BrushDialog(QDialog):
             p.slider.valueChanged.connect(lambda value, a=axis:self.browse(a,value))
             row.addWidget(p,1)
             self.planes.append(p)
-        layout.addWidget(QLabel("Wheel: zoom · Ctrl+wheel: browse this slice only · Left click: paint · Right click: erase"))
+        layout.addWidget(QLabel("Wheel: zoom · Ctrl+wheel: browse this slice only · Left: paint · Right: erase"))
         self.status = QLabel("Hover previews this slice only. Click to stamp; a ball click also aligns the other slices.")
         layout.addWidget(self.status)
         actions = QHBoxLayout()
         layout.addLayout(actions)
         self.undo = QPushButton("Undo last stamp")
-        self.save = QPushButton("Save brush annotations")
-        if correction:
+        if self.joint:
+            self.undo.setText("Undo stroke (Ctrl+Z)")
+            self.undo.setShortcut("Ctrl+Z")
+            self.status.setText("Paint examples or correct a prediction. Unpainted voxels are not background.")
+        elif correction:
             self.generate = QPushButton("Generate full map")
             actions.addWidget(self.generate)
             self.generate.clicked.connect(self.generate_map)
-            self.save.setText("Save corrected map and examples")
-        cancel = QPushButton("Cancel")
-        for w in (self.undo,self.save,cancel):
-            actions.addWidget(w)
+        actions.addWidget(self.undo)
         self.undo.clicked.connect(self.revert)
-        self.save.clicked.connect(self.commit)
-        cancel.clicked.connect(self.reject)
+        if not self.joint:
+            self.save = QPushButton("Save corrected map and examples" if correction else "Save brush annotations")
+            cancel = QPushButton("Cancel")
+            actions.addWidget(self.save)
+            actions.addWidget(cancel)
+            self.save.clicked.connect(self.commit)
+            cancel.clicked.connect(self.reject)
         for s in (self.radius.valueChanged,self.mode.currentIndexChanged,self.classes.currentIndexChanged):
             s.connect(self.clear_hover)
         self.undo.setEnabled(False)
@@ -207,9 +244,13 @@ class BrushDialog(QDialog):
             plane.display_raw()
             return
         if paint:
+            if self.joint:
+                self.start_stroke(plane, point, erase)
+                self.stroke_plane = None
+                return
             self.stamps.append(dict(center=list(map(int,point)),radius=self.radius.value(),
                                     axis=-1 if self.ball else plane.axis,
-                                    label=0 if erase else (1,2,0)[self.classes.currentIndex()]))
+                                    label=0 if erase else self.classes.currentData()))
             self.undo.setEnabled(True)
             self.status.setText("Unsaved brush annotations.")
         if self.ball:
@@ -227,6 +268,15 @@ class BrushDialog(QDialog):
             for p in self.planes:
                 p.display_raw()
 
+
+class BrushDialog(QDialog, BrushControls):
+    def __init__(self, editor, parent=None, *, correction=False):
+        super().__init__(parent)
+        maximizable(self)
+        self.setWindowTitle("Generate and correct tissue map" if correction else "Paint junction / tiller tissue")
+        self.resize(1150,600)
+        self.setup(editor, correction)
+
     def commit(self):
         try:
             if self.correction:
@@ -239,3 +289,76 @@ class BrushDialog(QDialog):
             self.status.setText(f"Not saved: {exc}")
             return
         self.accept()
+
+
+class JointBrush(QWidget, BrushControls):
+    changed = Signal()
+    joint = True
+    brush_colors = np.array([[0, 0, 0, 0], [255, 65, 200, 175], [255, 220, 40, 175],
+                             [40, 255, 80, 175], [65, 140, 255, 175]], np.uint8)
+
+    def __init__(self, editor):
+        super().__init__()
+        self.stroke_plane = None
+        self.undo_offsets = []
+        self.setup(editor)
+        self.show_prediction.toggled.connect(self.redraw)
+        try:
+            self.set_prediction(brush_map.load(editor, field=brush_map.JOINT))
+        except (OSError, ValueError, KeyError) as exc:
+            self.status.setText(f"Saved prediction unavailable: {exc}")
+
+    def set_prediction(self, grid):
+        self.grid = grid
+        self.show_prediction.setEnabled(grid is not None)
+        if grid is not None:
+            self.show_prediction.setChecked(True)
+            self.status.setText("Pale colors: prediction. Bright colors: your examples. Erasing reveals the prediction.")
+            self.redraw()
+
+    def redraw(self):
+        for plane in self.planes:
+            plane.display_raw()
+
+    def start_stroke(self, plane, point, erase):
+        self.stroke_plane = plane
+        self.undo_offsets.append(len(self.stamps))
+        self.stroke_label = 0 if erase else self.classes.currentData()
+        self.last_point = None
+        self.extend_stroke(point)
+
+    def extend_stroke(self, point):
+        end = np.asarray(point, dtype=int)
+        radius = self.radius.value()
+        if self.last_point is None:
+            centers = [end]
+        else:
+            distance = np.linalg.norm(end-self.last_point)
+            if distance == 0:
+                return
+            count = int(np.ceil(distance/max(1., radius*.5)))
+            centers = np.rint(np.linspace(self.last_point, end, count+1)[1:]).astype(int)
+        axis = self.stroke_plane.axis
+        self.stamps.extend(dict(center=c.tolist(), radius=radius, axis=-1 if self.ball else axis,
+                                label=self.stroke_label) for c in centers)
+        self.last_point = end
+        self.hover = (axis, tuple(point))
+        self.clicked_preview = True
+        self.cursor[:] = end
+        for plane in self.planes:
+            if plane.axis != axis and plane.cursor[plane.axis] != end[plane.axis]:
+                self.render_plane(plane)
+            else:
+                plane.display_raw()
+        self.undo.setEnabled(True)
+        self.status.setText("Unsaved brush annotations. Use Save to keep them.")
+        self.changed.emit()
+
+    def revert(self):
+        if self.undo_offsets:
+            del self.stamps[self.undo_offsets.pop():]
+            self.stroke_plane = None
+            self.undo.setEnabled(bool(self.undo_offsets))
+            self.status.setText("Stroke undone." if not self.undo_offsets else "Stroke undone. Unsaved annotations remain.")
+            self.redraw()
+            self.changed.emit()

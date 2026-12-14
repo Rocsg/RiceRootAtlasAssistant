@@ -20,6 +20,7 @@ from .wizard_layout import maximizable
 
 
 THUMBNAIL = Path("cache/population-xz.png")
+SQUARE_THUMBNAIL = Path("cache/population-xz-square.png")
 LABELS = dict(genotype="Genotype", condition="Environment", replicate="Replicate",
               stage="Stage", protocol="Protocol")
 CHECKS = {"path": "Path", "stele": "Stele", "aerenchyma": "Aerenchyma"}
@@ -34,11 +35,34 @@ def voxel_label(sizes, *, compact=False):
     return f"{values} µm" if compact else f"Voxel X × Y × Z: {values} µm"
 
 
-def cache_thumbnail(project_folder, volume):
-    """Cache a fixed XZ maximum projection from an already opened ZYX array; return its path."""
+def _thumbnail_crop(shape, state):
+    z, _, x = shape
+    side = min(z, x)
+    if max(z, x) < 2 * side:
+        return None
+    slot = state.get("junction_slot")
+    t0 = state["talles"][slot - 1] if slot is not None else None
+    start = [max(0, min(n - side, round(t0[axis] - (side - 1) / 2)))
+             if t0 is not None else (n - side) // 2 for n, axis in ((z, 0), (x, 2))]
+    return (*start, side)
+
+
+def _crop_key(crop):
+    return ",".join(map(str, crop))
+
+
+def cache_thumbnail(project_folder, volume, state):
+    """Cache an XZ maximum projection from an already opened ZYX array."""
+    crop = _thumbnail_crop(state["shape"], state)
     dest = Path(project_folder) / THUMBNAIL
-    if dest.is_file() and not QImage(str(dest)).isNull():
+    if crop is not None:
+        dest = Path(project_folder) / SQUARE_THUMBNAIL
+    cached = QImage(str(dest)) if dest.is_file() else QImage()
+    if not cached.isNull() and (crop is None or cached.text("crop") == _crop_key(crop)):
         return dest
+    if crop is not None:
+        z0, x0, side = crop
+        volume = volume[z0:z0 + side, :, x0:x0 + side]
     # Use one stride to preserve aspect ratio, and bound depth sampling separately.
     z, y, x = volume.shape
     step = max(1, (max(z, x) + 191) // 192)
@@ -55,11 +79,31 @@ def cache_thumbnail(project_folder, volume):
             pixels = np.ascontiguousarray(np.clip((plane-lo)/(hi-lo)*255, 0, 255), np.uint8)
     image = QImage(pixels.data, pixels.shape[1], pixels.shape[0], pixels.strides[0],
                    QImage.Format_Grayscale8)
+    if crop is not None:
+        image.setText("crop", _crop_key(crop))
     dest.parent.mkdir(exist_ok=True)
     output = QSaveFile(str(dest))
     if not output.open(QIODevice.WriteOnly) or not image.save(output, "PNG") or not output.commit():
         raise OSError(f"Could not write thumbnail: {dest}")
     return dest
+
+
+def _thumbnail_pixmap(row):
+    project = row["project"]
+    crop = row.get("thumbnail_crop")
+    if crop is not None:
+        image = QImage(str(project / SQUARE_THUMBNAIL))
+        if not image.isNull() and image.text("crop") == _crop_key(crop):
+            return QPixmap.fromImage(image)
+    pixmap = QPixmap(str(project / THUMBNAIL))
+    if crop is None or pixmap.isNull():
+        return pixmap
+    # Older projections can be reframed without reading the scan.
+    z0, x0, _ = crop
+    step = (max(row["shape"][0], row["shape"][2]) + 191) // 192
+    side = min(pixmap.width(), pixmap.height())
+    return pixmap.copy(min(round(x0 / step), pixmap.width() - side),
+                       min(round(z0 / step), pixmap.height() - side), side, side)
 
 
 def _summary(folder, plant):
@@ -70,6 +114,7 @@ def _summary(folder, plant):
         state = read_project(project)
         roots = state["racines"]
         row.update(roots=len(roots), annotations=card_annotations(state),
+                   shape=state["shape"], thumbnail_crop=_thumbnail_crop(state["shape"], state),
                    threshold=state.get("anatomy_threshold"), sizes=state.get("voxel_size_um", {}),
                    missing=not (project / state["source"]).is_file(),
                    checks={key: sum(isinstance(review := r.get("review"), dict)
@@ -419,7 +464,7 @@ class PopulationPanel(QWidget):
                              f"Aerenchyma {checks['aerenchyma']}/{n}"])
                 if row["missing"]:
                     text.append("Missing TIFF")
-            pixmap = QPixmap(str(row["project"] / THUMBNAIL))
+            pixmap = _thumbnail_pixmap(row)
             icon = (self.style().standardIcon(QStyle.SP_FileIcon) if pixmap.isNull() else QIcon(pixmap))
             card = QListWidgetItem(icon, "\n".join(text))
             card.setData(Qt.UserRole, plant_id)

@@ -17,6 +17,25 @@ from rice_root_atlas_assistant.widget import Assistant, RootNameValidator
 
 
 class ProjectTests(unittest.TestCase):
+    def test_journal_records_saved_annotations_but_not_navigation_or_failed_creation(self):
+        with TemporaryDirectory() as tmp, patch.dict("os.environ", RICE_ATLAS_INSTANCE="dev"):
+            project = Path(tmp)
+            state = dict(version=1, source="scan.tif", shape=[16, 16, 16], talles=[], racines=[])
+            write_project(project, state, create=True)
+            with self.assertRaises(FileExistsError):
+                write_project(project, state, create=True)
+            annotated = dict(state, talles=[[5, 6, 7]], junction_slot=1)
+            write_project(project, annotated)
+            write_project(project, dict(annotated, navigation={"z": 7}))
+            events = [json.loads(path.read_text()) for path in (project/"journal").glob("*.json")]
+            self.assertCountEqual([event["action"] for event in events],
+                                  ["project_created", "annotations_saved"])
+            event = next(event for event in events if event["action"] == "annotations_saved")
+            self.assertEqual(event["fields"], ["talles", "junction_slot"])
+            self.assertEqual(event["instance"], "dev")
+            self.assertTrue(event["user"])
+            self.assertTrue(event["timestamp"].endswith("+00:00"))
+
     def test_masked_project_can_pick_t0_after_detector_failure_or_without_running_it(self):
         app = QApplication.instance() or QApplication([])
         with TemporaryDirectory() as tmp, patch.object(Assistant, "open_views"), \

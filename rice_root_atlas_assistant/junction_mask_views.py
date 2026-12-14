@@ -8,10 +8,10 @@ import numpy as np
 from qtpy.QtCore import QPointF, QRect, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from qtpy.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-                            QSlider, QSpinBox, QVBoxLayout, QWidget)
+                            QSlider, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 from scipy.ndimage import binary_erosion
 
-from . import junction_mask
+from . import junction_mask, shoot_brush
 from .diagnostics import wizard_log
 from .junction_views import ScrollSlice
 
@@ -19,7 +19,8 @@ from .junction_views import ScrollSlice
 class JunctionMaskViews(QWidget):
     changed = Signal()
 
-    def __init__(self, volume, limits, t0, voxel_um, shoot_z, origin, step, size, saved, *, detectors=()):
+    def __init__(self, volume, limits, t0, voxel_um, shoot_z, origin, step, size, saved, *, detectors=(),
+                 editor=None):
         super().__init__()
         self.volume, self.limits = volume, limits
         self.t0, self.voxel_um, self.shoot_z = t0, voxel_um, shoot_z
@@ -37,6 +38,8 @@ class JunctionMaskViews(QWidget):
             self.mask = np.zeros(size, dtype=bool)
             self.anchors = set()
         self.drafts = {}
+        self.mask_dirty = False
+        self.brush = None
         self.recovery_path = None
         self.recovery_dirty = False
         self.recovery_timer = QTimer(self)
@@ -111,10 +114,25 @@ class JunctionMaskViews(QWidget):
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.run_joint_net)
-        legend = QLabel("Root: magenta   ·   Junction: yellow   ·   Grain: green   |   Preview only"
-                        if trained else "Not trained yet: Shared models → Train joint root/junction/grain")
+        legend = QLabel(
+            '<span style="color:#ff41c8">■</span> Root &nbsp; '
+            '<span style="color:#ffdc28">■</span> Junction &nbsp; '
+            '<span style="color:#28ef50">■</span> Grain &nbsp; '
+            '<span style="color:#418cff">■</span> Background'
+            if trained or editor is not None else "Not trained yet: Shared models → Train joint root/junction/grain")
         legend.setWordWrap(True)
         layout.addWidget(legend)
+        if editor is not None:
+            from .shoot_brush_views import JointBrush
+            self.tabs = QTabWidget()
+            layout.addWidget(self.tabs, 1)
+            self.brush = JointBrush(editor)
+            self.brush.changed.connect(self.brush_edited)
+            self.tabs.addTab(self.brush, "Paint tissues")
+            contours = QWidget()
+            self.tabs.addTab(contours, "Junction contours")
+            layout.addWidget(self.recovery_feedback)
+            layout = QVBoxLayout(contours)
         layout.addWidget(self.image, 1)
         layout.addWidget(self.position)
         layout.addWidget(self.slider)
@@ -142,7 +160,8 @@ class JunctionMaskViews(QWidget):
         comparison.hide()
         self.other_models.toggled.connect(comparison.setVisible)
         layout.addWidget(self.feedback)
-        layout.addWidget(self.recovery_feedback)
+        if self.brush is None:
+            layout.addWidget(self.recovery_feedback)
         self.refresh()
 
     def recovery_key(self):
@@ -158,6 +177,8 @@ class JunctionMaskViews(QWidget):
                 if data["grid"] != self.recovery_key():
                     self.recovery_notice("A draft exists for a different junction grid and was not loaded.")
                     return False
+                if self.brush is not None and "brush" in data:
+                    shoot_brush.validate(data["brush"], self.volume.shape, joint=True)
                 mask = archive["mask"]
                 if mask.shape != tuple(self.size) or mask.dtype != np.bool_:
                     raise ValueError("Invalid junction draft mask.")
@@ -177,6 +198,12 @@ class JunctionMaskViews(QWidget):
         if len(anchors) >= 2:
             junction_mask.interpolate(mask, anchors)
         self.mask, self.anchors, self.drafts = mask, anchors, drafts
+        self.mask_dirty = data.get("mask_dirty", True)
+        if self.brush is not None and "brush" in data:
+            self.brush.stamps = data["brush"]
+            self.brush.redraw()
+        if self.brush is not None and drafts:
+            self.tabs.setCurrentIndex(1)
         self.slider.setValue(index)
         self.refresh()
         return True
@@ -187,17 +214,28 @@ class JunctionMaskViews(QWidget):
         wizard_log.warning(message)
 
     def edited(self):
+        self.mask_dirty = True
+        self.schedule_recovery()
+        self.refresh()
+
+    def brush_edited(self):
+        self.schedule_recovery()
+        self.changed.emit()
+
+    def schedule_recovery(self):
         if self.recovery_path is not None:
             self.recovery_dirty = True
             self.recovery_timer.start(500)
-        self.refresh()
 
     def checkpoint(self):
         if not self.recovery_dirty:
             return
         self.recovery_timer.stop()
-        metadata = json.dumps(dict(grid=self.recovery_key(), anchors=sorted(self.anchors),
-                                   drafts=self.drafts, index=self.index))
+        data = dict(grid=self.recovery_key(), anchors=sorted(self.anchors), mask_dirty=self.mask_dirty,
+                    drafts=self.drafts, index=self.index)
+        if self.brush_dirty:
+            data["brush"] = self.brush.stamps
+        metadata = json.dumps(data)
         try:
             with NamedTemporaryFile(dir=self.recovery_path.parent, delete=False) as stream:
                 temporary = Path(stream.name)
@@ -230,7 +268,12 @@ class JunctionMaskViews(QWidget):
 
     @property
     def can_review_save(self):
-        return bool(self.drafts) or self.can_save
+        return self.brush_dirty or bool(self.drafts) or self.can_save
+
+    @property
+    def brush_dirty(self):
+        return (self.brush is not None and
+                self.brush.stamps != self.brush.editor.loaded_state.get(shoot_brush.JOINT_FIELD, []))
 
     def apply_pending_contours(self):
         contours = {}

@@ -613,9 +613,27 @@ de progression accompagne les messages d'avancement de l'étape en cours.
    junction / grain segmentation… → Segment root / junction / grain** pour
    visualiser le résultat sans remplacer les annotations.
 
-   Pour cet entraînement, sélectionner les
-   populations contenant T377 et Specimen_01. Chaque volume utilisé doit avoir
-   une jonction annotée compatible et des axes vérifiés. Les cibles positives
+   **Junction → Paint tissues** permet aussi de préparer les exemples directement
+   dans les trois coupes XY, XZ et YZ, dès que T0 est confirmé. Choisir **Root**
+   (magenta), **Junction** (jaune), **Grain** (vert) ou **Background** (bleu),
+   le rayon en voxels, puis un disque sur la coupe ou une boule 3D. Cliquer ou
+   glisser pour peindre ; clic droit ou **Eraser** pour enlever une annotation ;
+   **Ctrl+Z** annule le dernier trait. La molette zoome, Ctrl+molette parcourt
+   les coupes. Les contours historiques restent dans **Junction contours**.
+   **Segment root / junction / grain** affiche une prédiction en teintes pâles ;
+   les traits manuels plus vifs restent prioritaires, même après un nouveau calcul.
+   **Save brush annotations** enregistre les traits sans exiger de masque ni de
+   trajet validé. Les prédictions ne servent jamais de cibles d’entraînement.
+
+   Au prochain **Train joint root/junction/grain**, les traits du cube de 40 mm
+   centré sur T0 priment sur les annotations historiques compatibles. Sur un volume
+   peint, seuls les traits **Background** désignent du fond ; les voxels non
+   annotés sont ignorés. La gomme retire le trait, pas les annotations historiques.
+   Les quatre classes doivent être représentées sur l’ensemble d’entraînement,
+   pas nécessairement sur chaque plante. Le pinceau de **Shoot** reste indépendant.
+
+   Sans traits, le mode historique nécessite une jonction annotée compatible
+   et des axes vérifiés. Les cibles positives
    sont les tracés vérifiés, le tissu de jonction délimité et le grain confirmé.
    Avec un grain confirmé compatible, les voxels valides du domaine couvert par
    les annotations de jonction et situés hors des trois tissus servent aussi
@@ -1214,7 +1232,10 @@ est refusé.
 
 La mosaïque peut être filtrée et triée ; la synthèse CSV contient une ligne par plante,
 même si un filtre est actif. Après la première ouverture d’une plante, sa carte affiche
-une projection XZ fixe, conservée en cache. Parcourir la mosaïque ne charge pas les TIFF.
+une projection XZ conservée en cache. Si la projection est au moins deux fois plus
+haute que large (ou inversement), la vignette montre un carré centré sur T0 s’il
+est confirmé, sinon sur le milieu du volume. Près d’un bord, le carré est décalé
+pour rester dans l’image. Parcourir la mosaïque ne charge pas les TIFF.
 Ouvrir une carte charge une seule plante. **Back to data** sauvegarde et
 affiche la mosaïque sans fermer les fenêtres de la plante. Choisir une autre carte
 remplace la plante dans les fenêtres principale et 3D ; le déroulé de l’ancienne
@@ -1328,6 +1349,8 @@ utiliser la barre de défilement verticale du panneau pour atteindre le journal.
    - Cocher **Invisibiliser les connexions vers la talle** pour masquer uniquement les raccords turquoise en 3D. Décocher pour les réafficher ; les trajets et leurs étiquettes ne changent pas.
    - Pour renommer une racine, faire **clic droit sur son étiquette 3D** ou **double-clic gauche sur son nom dans la liste**. Taper pour remplacer le nom sélectionné (sans le préfixe automatique de talle). **Entrée** enregistre ; **Échap** ou un clic ailleurs annule.
    - **Maj + clic gauche** dans la vue 3D ajoute un point « Cliquer ici » au voxel le plus lumineux du TIFF original traversé par le rayon, hors des masques actifs (prolongement 3D compris). À intensité égale, le voxel le plus proche de l’observateur est retenu. Les superpositions et l’aperçu réduit ne participent pas au choix. Les coupes XY, XZ et YZ suivent ce point sans lancer de suivi ; un clic dans le fond ne change rien.
+   - **Suivi direct en 3D** : une fois T0 enregistré, sélectionner la talle, puis cliquer brièvement sur une racine hors des trajets déjà affichés. Le glisser reste réservé à la caméra. Le viseur apparaît pendant 5 secondes. Cliquer dessus pour rechercher le centre à ±1 mm en X, Y et Z puis ajuster l’orientation issue de T0 à ±10° sur chacun des deux axes. Vérifier le cylindre translucide de 2 mm avant de choisir une flèche.
+   - **Flèches et correction** : après le premier départ, les commandes restent à droite du centre de la vue. L’autre flèche part du centre initial. Pour corriger une divergence, cliquer sur la racine au nouvel endroit puis choisir de nouveau la flèche du côté à corriger. Le raccord revient de 1 mm le long de ce côté avant le point le plus proche, sans dépasser le centre initial. Après les deux directions, la coche verte valide le trajet comme **Accept path**. Survoler les boutons pour lire leur rôle.
    - La fenêtre des coupes et de la 3D s’ouvre automatiquement sur le même écran que le panneau d’annotation, avant la première talle. Si elle est masquée, réduite ou fermée, **Projet → Afficher les coupes et la vue 3D** la rappelle au premier plan. Un **Maj + clic** réussi centre les coupes et la vue 3D sur le voxel choisi, sans changer le zoom.
 2. Cliquer au centre d’une talle puis **Add a tiller**. Pour la première talle, Napari demande ensuite
    **trois points distincts dans du tissu aqueux homogène** (hors xylème), puis **trois dans le fond**

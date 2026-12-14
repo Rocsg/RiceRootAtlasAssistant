@@ -21,6 +21,7 @@ from scipy.optimize import minimize
 from scipy.special import expit
 
 from . import shared_model
+from . import model_selection
 from .project import _write_json
 from .stake_examples import SIZE, extract
 from .training_events import draw_three, logged_training, scalars, second_exp, specimen, validation_names
@@ -68,9 +69,33 @@ def _templates(path):
             for p, r, m in zip(patches, radii, materials)]
 
 
-def load_active_templates(library=None, *, geometry_only=False):
+def _inference_version(library, geometry_only):
+    official = model_selection.official_library()
+    if library is None and official is not None:
+        def active(folder):
+            try:
+                key = active_geometry_id(folder) if geometry_only else active_id(folder)
+                return _version(folder, key)/"templates.npz" if key else None
+            except (OSError, ValueError, KeyError) as exc:
+                model_selection.log.warning("Cannot resolve stake version in %s: %s", folder, exc)
+                return None
+
+        path = model_selection.newest(active(shared_model.library_folder()), active(official),
+                                      _check_version)
+        return path.parent if path else None
     key = active_geometry_id(library) if geometry_only else active_id(library)
-    return [] if key is None else _templates(_version(library, key))
+    return _version(library, key) if key is not None else None
+
+
+def _check_version(path):
+    _templates(path.parent)
+    if (path.parent/"segmenter.npy").is_file():
+        _predictor(path.parent)
+
+
+def load_active_templates(library=None, *, geometry_only=False):
+    path = _inference_version(library, geometry_only)
+    return [] if path is None else _templates(path)
 
 
 def _scale(image, valid=None):
@@ -115,18 +140,17 @@ def _predictor(path):
 
 
 def load_active_segmenter(library=None, *, geometry_only=False):
-    key = active_geometry_id(library) if geometry_only else active_id(library)
-    if key is not None:
-        path = _version(library, key)
+    path = _inference_version(library, geometry_only)
+    if path is not None:
         if (path/"segmenter.npy").is_file():
             return _predictor(path)
     return None
 
 
 def load_active_segformer(library=None):
-    key = active_id(library)
-    if key is not None:
-        folder = _version(library, key)/"segformer"
+    path = _inference_version(library, False)
+    if path is not None:
+        folder = path/"segformer"
         if folder.is_dir():
             from .stake_segformer import predictor
             return predictor(folder, _scale)

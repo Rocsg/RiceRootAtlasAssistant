@@ -50,7 +50,11 @@ def load(editor, *, corrected=False, field=FIELD):
     if Path(name).name != name or not name.startswith("shoot-brush-") or not name.endswith(".npz"):
         raise ValueError("Invalid tissue map filename.")
     with np.load(Path(editor.project)/name,allow_pickle=False) as f:
-        return f["labels" if corrected or field==JOINT else "base"],f["origin"],float(f["step"])
+        labels = f["labels" if corrected or field==JOINT else "base"]
+        origin, step = f["origin"], float(f["step"])
+    if corrected and field == JOINT and editor.loaded_state.get(shoot_brush.JOINT_FIELD):
+        model.apply_joint_brush(labels, editor.loaded_state[shoot_brush.JOINT_FIELD], origin, step, labels >= 0)
+    return labels, origin, step
 
 
 def fuse(joint, shoot):

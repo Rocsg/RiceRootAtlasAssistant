@@ -276,8 +276,8 @@ class CenterFlow(QObject):
 
     def refresh_shared_model(self):
         if self.population_mode:
-            from .shared_model import active_path, library_folder
-            latest = active_path(library_folder())
+            from .shared_model import inference_path, library_folder
+            latest = inference_path(library_folder())
             if latest != self.shared_file:
                 self.shared_file = latest
                 self.model = None

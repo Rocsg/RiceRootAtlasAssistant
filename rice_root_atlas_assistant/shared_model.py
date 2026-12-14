@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import numpy as np
 
 from . import neural_tracker as net
+from . import model_selection
 from . import tail_ranker, training_cache
 from .population import POPULATION, read_population, source_allowed
 from .project import _write_json, read_project
@@ -81,6 +82,21 @@ def active_path(library):
     if not path.is_file():
         raise ValueError(f"Modèle partagé actif introuvable : {path}")
     return path
+
+
+def inference_path(library):
+    official = model_selection.official_library()
+    if official is None:
+        return active_path(library)
+
+    def candidate(folder):
+        try:
+            return active_path(folder)
+        except (OSError, ValueError, KeyError) as exc:
+            model_selection.log.warning("Cannot resolve centerline model in %s: %s", folder, exc)
+            return None
+
+    return model_selection.newest(candidate(library), candidate(official), net.load)
 
 
 def root_keys(roots):
@@ -389,7 +405,7 @@ def _train_candidate(library, selected, *, budget, cancelled, report, on_epoch, 
 
 def root_training_status(library, population, project, roots):
     """True/False only with per-root provenance; None means the version predates it."""
-    active = active_path(library)
+    active = inference_path(library)
     if active is None:
         return [False]*len(roots)
     version = _read(active.parent/"version.json")

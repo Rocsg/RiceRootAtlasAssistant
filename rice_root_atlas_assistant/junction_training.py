@@ -366,7 +366,7 @@ def main(argv=None):
                         help="Total training patches per epoch across all training acquisitions (default: %(default)s)")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="Training epochs (default: %(default)s)")
-    parser.add_argument("--output", type=Path, default=j.model_path(), help="Default: active junction head in the library")
+    parser.add_argument("--output", type=Path, default=j.model_path(library_folder()), help="Default: active junction head in the library")
     args = parser.parse_args(argv)
     if args.patches < 2 or args.patches % 2:
         parser.error("--patches must be an even number of at least 2")

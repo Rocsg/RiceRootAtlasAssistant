@@ -9,6 +9,7 @@ from scipy import ndimage as ndi
 from . import junction_detectors as jd, junction_mask, neural_tracker as net, stake
 from .ray_pick import section_masks
 from .shared_model import library_folder
+from .model_selection import inference_file
 from .training_events import logged_training, scalars, validation_names
 
 SIZE = 256
@@ -23,8 +24,8 @@ AUGMENTED_PASSES = {"junction_tissue": 24, "root_axes": jd.AUGMENTATIONS}
 
 
 def checkpoint(library=None, *, kind="junction_tissue"):
-    name = "root-axes-segformer3d.pt" if kind == "root_axes" else "t0-segformer3d.pt"
-    return (library if library is not None else library_folder()) / "junction-detectors" / name
+    name = "junction-detectors/" + ("root-axes-segformer3d.pt" if kind == "root_axes" else "t0-segformer3d.pt")
+    return library/name if library is not None else inference_file(library_folder(), name, _load_decoder)
 
 
 def tiles(shape, tile=TILE, stride=STRIDE):
@@ -233,10 +234,10 @@ def train_and_activate(library, selected, *, cancelled, progress, kind="junction
     progress(f"Activated {kind.replace('_', ' ')} SegFormer3D from {len(groups)} plants.")
 
 
-def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, *, check, progress, kind="junction_tissue"):
+def _load_decoder(path):
     t = net._torch()
-    device, description = net._backend()
-    model = t.load(checkpoint(kind=kind), weights_only=True, map_location="cpu")
+    kind = "root_axes" if path.name == "root-axes-segformer3d.pt" else "junction_tissue"
+    model = t.load(path, weights_only=True, map_location="cpu")
     architecture = ROOT_ARCH if kind == "root_axes" else ARCH
     if not isinstance(model, dict) or (
             model.get("architecture"), model.get("encoder_sha256"), model.get("pitch_um"),
@@ -245,11 +246,18 @@ def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, *, check, p
         raise ValueError(f"Incompatible checkpoint. Run {button} again.")
     if not isinstance(model.get("tail"), dict) or model["tail"].keys() != net._TAIL.keys():
         raise ValueError("Incomplete pretrained encoder checkpoint.")
-    encoder, _ = net.initial_ranker()
-    encoder = {k: model["tail"].get(k, v).to(device) for k, v in encoder.items()}
-    decoder = head(t, kind=kind).to(device)
+    decoder = head(t, kind=kind)
     decoder.load_state_dict(model["head"])
-    decoder.eval()
+    return model["tail"], decoder
+
+
+def predict(volume, t0, voxel_um, stakes, noise, origin, step, size, *, check, progress, kind="junction_tissue"):
+    t = net._torch()
+    device, description = net._backend()
+    tail, decoder = _load_decoder(checkpoint(kind=kind))
+    encoder, _ = net.initial_ranker()
+    encoder = {k: tail.get(k, v).to(device) for k, v in encoder.items()}
+    decoder.to(device).eval()
     axes = jd.crop_axes(t0, voxel_um, OFFSETS)
     pitch = PITCH_UM/voxel_um
     progress(f"Scoring {kind.replace('_', ' ')} in a 40 mm T0-centered cube with SegFormer3D · {description}…")

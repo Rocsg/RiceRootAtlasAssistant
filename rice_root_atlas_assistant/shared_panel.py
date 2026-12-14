@@ -1,17 +1,21 @@
 """Selection and training of application-owned models."""
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from time import monotonic
 
 from napari.qt.threading import create_worker
-from qtpy.QtCore import Qt, QUrl, QTimer, Signal
+from qtpy.QtCore import QSettings, QSignalBlocker, Qt, QUrl, QTimer, Signal
 from qtpy.QtGui import QDesktopServices
 from qtpy.QtWidgets import (QDialog, QFileDialog, QLabel, QListWidget,
                             QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
                             QScrollArea, QSplitter, QVBoxLayout, QWidget)
 
 from . import shared_model as lib
-from .population import POPULATION
+from .disk_inventory import inventory_root
+from .disk_projects import mounted_populations
+from .population import POPULATION, read_population
+from .project import MANIFEST
 from .training_events import TrainingDetail, VALIDATION_PREFIX
 from .training_map import TrainingMap
 from .training_storage import TrainingStorage
@@ -23,6 +27,12 @@ from . import admin, model_backup
 ROOT_TUNE_TAIL = True
 
 
+def training_selection():
+    # Both launchers use this file, regardless of the model library or XDG overrides.
+    path = Path.home() / ".local/state/RiceRootAtlasAssistant/training-selection.ini"
+    return QSettings(str(path), QSettings.IniFormat)
+
+
 class SharedPanel(QDialog):
     progress = Signal(str)
     held_out = Signal(str)
@@ -32,7 +42,7 @@ class SharedPanel(QDialog):
         self.setWindowTitle("Shared models")
         maximizable(self)
         area = (parent or self).screen().availableGeometry()
-        self.resize(min(1100, round(area.width()*.92)), min(850, round(area.height()*.90)))
+        self.resize(min(1440, round(area.width()*.94)), min(850, round(area.height()*.90)))
         self.library = lib.library_folder()
         if not self.library.is_symlink():
             self.library.mkdir(parents=True, exist_ok=True)
@@ -55,6 +65,11 @@ class SharedPanel(QDialog):
         self.pops = QListWidget()
         self.pops.setMaximumHeight(96)
         controls_layout.addWidget(self.pops)
+        self.population_warnings = QLabel()
+        self.population_warnings.setTextFormat(Qt.PlainText)
+        self.population_warnings.setWordWrap(True)
+        self.population_warnings.hide()
+        controls_layout.addWidget(self.population_warnings)
         self.add = QPushButton("Add or relocate a population…")
         self.add.clicked.connect(self.pick)
         controls_layout.addWidget(self.add)
@@ -146,21 +161,77 @@ class SharedPanel(QDialog):
         close.clicked.connect(self.reject)
         layout.addWidget(close)
         self.reload_versions()
-        selected = set(self.history[0]["contributions"]) if self.history else set(lib.catalogue(self.library))
         if current and admin.is_admin():
-            selected.add(lib.register(current, self.library))
-        self.reload_populations(selected)
+            lib.register(current, self.library)
+        self.selection_settings = training_selection()
+        self.reload_populations()
+        self.pops.itemChanged.connect(self.save_population_choice)
 
-    def reload_populations(self, selected):
-        self.pops.clear()
-        for key, record in lib.catalogue(self.library).items():
-            path = Path(record["folder"])
-            offline = "" if (path/POPULATION).is_file() else " · source not found"
-            item = QListWidgetItem(f"{record['name']} — {path}{offline}", self.pops)
-            item.setData(Qt.UserRole, key)
-            item.setCheckState(Qt.Checked if not offline and key in selected else Qt.Unchecked)
-            if offline:
-                item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+    def reload_populations(self):
+        records = lib.catalogue(self.library)
+        known_paths = {Path(record["folder"]): key for key, record in records.items()}
+        self.discovered = {}
+        try:
+            folders, issues = mounted_populations(inventory_root())
+        except (OSError, ValueError) as exc:
+            folders, issues = [], [str(exc)]
+        for folder in folders:
+            try:
+                population = read_population(folder)
+                if not any((folder / relative / MANIFEST).is_file()
+                           for plant in population["plants"]
+                           for relative in (plant["project"], *plant.get("associated", {}).values())):
+                    continue
+                population_id = population.get("population_id")
+                key = lib._key(population_id) if population_id is not None else str(folder)
+            except (OSError, ValueError) as exc:
+                issues.append(f"{folder}: {exc}")
+                continue
+            key = known_paths.get(folder, key)
+            if key in records and Path(records[key]["folder"]) != folder:
+                if (Path(records[key]["folder"]) / POPULATION).is_file():
+                    issues.append(f"Duplicate population ID; using the existing source: {records[key]['folder']}")
+                    continue
+            if key not in records or Path(records[key]["folder"]) != folder:
+                self.discovered[key] = folder
+                records[key] = dict(folder=str(folder), name=folder.name)
+
+        self.selection_settings.sync()
+        if self.selection_settings.status() != QSettings.NoError:
+            issues.append("Could not read the shared training selection settings.")
+        if issues:
+            self.population_warnings.setText(
+                f"Population discovery or settings warnings ({len(issues)}). Hover for details.")
+            self.population_warnings.setToolTip("\n".join(issues))
+        self.population_warnings.setVisible(bool(issues))
+        with QSignalBlocker(self.pops):
+            self.pops.clear()
+            for key, record in records.items():
+                path = Path(record["folder"])
+                offline = "" if (path/POPULATION).is_file() else " · source not found"
+                item = QListWidgetItem(f"{record['name']}{offline}", self.pops)
+                item.setToolTip(str(path))
+                item.setData(Qt.UserRole, key)
+                excluded = self.selection_settings.value(self.exclusion_key(key), False, type=bool)
+                item.setCheckState(Qt.Checked if not offline and not excluded else Qt.Unchecked)
+                if offline:
+                    item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
+                elif not admin.is_admin():
+                    item.setFlags(item.flags() & ~Qt.ItemIsUserCheckable)
+
+    @staticmethod
+    def exclusion_key(key):
+        return "excluded/" + sha256(key.encode("utf-8")).hexdigest()
+
+    def save_population_choice(self, item):
+        key = self.exclusion_key(item.data(Qt.UserRole))
+        if item.checkState() == Qt.Unchecked:
+            self.selection_settings.setValue(key, True)
+        else:
+            self.selection_settings.remove(key)
+        self.selection_settings.sync()
+        if self.selection_settings.status() != QSettings.NoError:
+            QMessageBox.warning(self, "Shared models", "Could not save your training population selection.")
 
     def selected(self):
         return {self.pops.item(i).data(Qt.UserRole) for i in range(self.pops.count())
@@ -171,8 +242,8 @@ class SharedPanel(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "Choose a population", "", POPULATION)
         if path:
             try:
-                key = lib.register(Path(path).parent, self.library)
-                self.reload_populations(self.selected() | {key})
+                lib.register(Path(path).parent, self.library)
+                self.reload_populations()
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, "Population", str(exc))
 
@@ -183,8 +254,9 @@ class SharedPanel(QDialog):
             revision = brush_map.version(field)
             button.setToolTip("Active model: "+(datetime.fromtimestamp(revision/1e9).strftime("%Y-%m-%d %H:%M:%S")
                                                  if revision else "not trained"))
-        self.history = lib.versions(self.library)
-        active = lib.active_path(self.library)
+        active = lib.inference_path(self.library)
+        self.active_library = active.parents[2] if active else self.library
+        self.history = lib.versions(self.active_library) if active else []
         self.active_id = active.parent.name if active else None
         self.describe()
 
@@ -193,7 +265,7 @@ class SharedPanel(QDialog):
             self.info.setText("No shared root tracking model. Add populations, then start training.")
             return
         record = self.history[0]
-        known = lib.catalogue(self.library)
+        known = lib.catalogue(self.active_library)
         lines = [f"Root tracking model used at startup: {record['id'][:8]} ({record['created'][:19]}).",
                  "Correct ranking on the validation split (without augmentation):"]
         if record.get("status") == "budget":
@@ -203,7 +275,8 @@ class SharedPanel(QDialog):
             text = f"{score['candidate']:.0%}" if score else "no final comparison"
             if score and score["active"] is not None:
                 text += f" (baseline {record['compared_to'][:8]}: {score['active']:.0%})"
-            lines.append(f"{known[key]['name']} · {sum(r['roots'] for r in records)} checked paths: {text}")
+            name = known[key]["name"] if key in known else f"Unregistered population {key[:8]}"
+            lines.append(f"{name} · {sum(r['roots'] for r in records)} checked paths: {text}")
         self.info.setText("\n".join(lines))
 
     def backup_models(self):
@@ -240,6 +313,14 @@ class SharedPanel(QDialog):
         selected = sorted(self.selected())
         if not selected:
             QMessageBox.information(self, "Shared model", "Select at least one population.")
+            return
+        try:
+            selected = sorted({
+                lib.register(self.discovered[key], self.library) if key in self.discovered else key
+                for key in selected
+            })
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Shared models", str(exc))
             return
         self.stop = Event()
         self.training_kind = kind

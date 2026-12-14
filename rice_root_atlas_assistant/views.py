@@ -360,6 +360,7 @@ def restore_camera(camera, state):
 
 
 class Companion(QWidget):
+    root_actions = None
     rename_requested = Signal(object,object)
     draft_picked = Signal(int)
     picked = Signal(object)
@@ -999,6 +1000,7 @@ class Companion(QWidget):
         if event.button != 1:
             return
         pick_voxel = tuple(event.modifiers) == ("Shift",)
+        pressed = monotonic()
         start = np.array(event.pos)
         yield
         while event.type == "mouse_move":
@@ -1022,6 +1024,10 @@ class Companion(QWidget):
                 self.tiller_picked.emit(int(hit))
                 return
         self.pick_path(event.pos)
+        if (event.type == "mouse_release" and not event.modifiers
+                and np.linalg.norm(np.asarray(event.pos)-start) <= 4 and monotonic()-pressed <= .35
+                and self.root_actions is not None and self.selected_path is None):
+            self.root_actions.offer(start)
 
     def draft_at(self, pos):
         layer = self.proposed_layer

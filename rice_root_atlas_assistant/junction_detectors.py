@@ -8,11 +8,12 @@ from scipy.spatial.transform import Rotation
 from scipy.special import expit
 import tifffile
 
-from . import junction, junction_mask, stake
+from . import junction, junction_mask, shoot_brush, stake
 from .population import read_population, source_allowed
 from .project import _write_json, read_project
 from .ray_pick import section_masks
 from .shared_model import catalogue, library_folder
+from .model_selection import inference_file
 from .shoot_transition import saved_annotation as saved_shoot
 from .training_events import specimen, validation_names
 
@@ -32,7 +33,11 @@ BRIGHTNESS_GAIN = (.85, 1.15)
 
 
 def checkpoint(kind, library=None):
-    return (library if library is not None else library_folder()) / "junction-detectors" / f"{kind}.json"
+    name = f"junction-detectors/{kind}.json"
+    if library is None and kind == "joint_tissue":
+        from .joint_tissue import load_weights
+        return inference_file(library_folder(), name, load_weights)
+    return (library if library is not None else library_folder()) / name
 
 
 def crop_axes(t0, voxel_um, offsets=OFFSETS):
@@ -175,7 +180,8 @@ def tissue_labels(record, axes, step):
     return target, supervised
 
 
-def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, offsets=OFFSETS):
+def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, offsets=OFFSETS,
+              include_brush=False):
     seen_sources = set()
     populations = catalogue(library)
     for key in selected:
@@ -196,11 +202,14 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                 step = pitch_um/voxel_um
                 shoot = saved_shoot(state, t0, voxel_um)
                 record = junction_mask.saved_annotation(state, t0, voxel_um, shoot["z"] if shoot else None)
-                if kind in ("junction_tissue", "joint_tissue"):
-                    if not record or not record["manual_slices"]:
+                stamps = state.get(shoot_brush.JOINT_FIELD, []) if include_brush and kind == "joint_tissue" else []
+                if not stamps:
+                    if kind in ("junction_tissue", "joint_tissue") and not (record and record["manual_slices"]):
                         continue
-                if kind != "junction_tissue" and not any((r.get("review") or {}).get("path") for r in state["racines"]):
-                    continue
+                    if kind != "junction_tissue" and not any((r.get("review") or {}).get("path") for r in state["racines"]):
+                        continue
+                elif record and not record["manual_slices"]:
+                    record = None
                 source = (project/state["source"]).resolve()
                 if source in seen_sources:
                     continue
@@ -218,8 +227,11 @@ def specimens(library, selected, kind, progress, check, *, pitch_um=PITCH_UM, of
                 if kind == "joint_tissue":
                     from .joint_tissue import joint_labels
                     image, valid, background = crop
-                    y = joint_labels(state, record, scan_axes, step, pitch_um, valid, background)
-                    if not (y == 1).any() or not (y == 2).any():
+                    y = joint_labels(state, record, scan_axes, step, pitch_um, valid, background, stamps=stamps)
+                    if stamps and not (y >= 0).any():
+                        progress(f"Skipped {project.name}: no usable annotations in the T0 cube.")
+                        continue
+                    if not stamps and (not (y == 1).any() or not (y == 2).any()):
                         progress(f"Skipped {project.name}: no distinct root and junction labels near T0.")
                         continue
                     seen_sources.add(source)

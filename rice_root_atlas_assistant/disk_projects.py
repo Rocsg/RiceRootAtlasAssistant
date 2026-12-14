@@ -5,9 +5,9 @@ from pathlib import Path
 from uuid import uuid4
 
 from . import admin
-from .disk_inventory import CampaignRef, PROJECTS, _relative
+from .disk_inventory import CampaignRef, PROJECTS, _relative, scan_disks
 from .population import POPULATION, _shape, read_population
-from .project import MANIFEST, _write_json
+from .project import MANIFEST, _write_json, write_project
 
 
 INDEX = "volume-index.json"
@@ -75,6 +75,29 @@ def legacy_populations(disk):
         for folder in sorted(base.iterdir()):
             if not folder.name.startswith(".") and not folder.is_symlink() and (folder / POPULATION).is_file():
                 yield folder
+
+
+def mounted_populations(root):
+    """Return population folders from the mounted project inventory and any scan issues."""
+    folders, issues = [], []
+    for disk in scan_disks(root):
+        issues.extend(disk.issues)
+        if disk.status in ("offline", "inventory unavailable"):
+            continue
+        try:
+            folders.extend(legacy_populations(root / disk.name))
+        except (OSError, ValueError) as exc:
+            issues.append(str(exc))
+        for campaign in disk.campaigns:
+            if not campaign.populations:
+                continue
+            try:
+                project = campaign.ref.resolve(root, projects=True)
+            except (OSError, ValueError) as exc:
+                issues.append(str(exc))
+                continue
+            folders.extend(project / "populations" / name for name in campaign.populations)
+    return folders, issues
 
 
 def _read_manifest(folder, relative):
@@ -179,9 +202,9 @@ def open_volume_project(disk, campaign, relative):
     file = project / MANIFEST
     if not file.exists():
         try:
-            _write_json(file, dict(version=2, source=os.path.relpath(source, project),
-                                   shape=_shape(source, header_only=True), axes="ZYX",
-                                   talles=[], racines=[], brouillon=None), create=True)
+            write_project(project, dict(version=2, source=os.path.relpath(source, project),
+                                        shape=_shape(source, header_only=True), axes="ZYX",
+                                        talles=[], racines=[], brouillon=None), create=True)
             file.chmod(0o660)
         except FileExistsError:
             pass

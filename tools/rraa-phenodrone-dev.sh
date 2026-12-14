@@ -15,6 +15,9 @@ export XDG_DATA_HOME="$runtime/data"
 export XDG_CACHE_HOME="$runtime/cache"
 export XDG_STATE_HOME="$runtime/state"
 export RICE_ATLAS_LIBRARY="$runtime/data/RiceRootAtlasAssistant/bibliotheque"
+export RICE_ATLAS_INFERENCE_LIBRARY=/opt/rice-root-atlas-assistant/.rraa-library
+export RICE_ATLAS_INSTANCE=dev
+export PYTHONFAULTHANDLER=1
 export PYTHONNOUSERSITE=1
 unset PYTHONPATH PYTHONHOME
 mkdir -p -- "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$runtime/logs"
@@ -28,4 +31,11 @@ fi
 log=$(mktemp "$runtime/logs/launch-$(date +%Y%m%d-%H%M%S)-XXXXXX")
 exec >>"$log" 2>&1
 printf '%s DEV %s\n' "$(date -Is)" "$(git rev-parse --short HEAD)"
+# VirtualGL's dlopen interposer needs an explicit path for cuDNN's sibling libraries.
+cudnn_dir=$("$python" -c 'from importlib.metadata import distribution; print(distribution("nvidia-cudnn-cu12").locate_file("nvidia/cudnn/lib"))')
+if [[ ! -r "$cudnn_dir/libcudnn_graph.so.9" ]]; then
+    printf 'DEV: cuDNN graph library missing in %s\n' "$cudnn_dir" >&2
+    exit 1
+fi
+export LD_LIBRARY_PATH="$cudnn_dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec /opt/VirtualGL/bin/vglrun -d egl0 "$python" -m rice_root_atlas_assistant

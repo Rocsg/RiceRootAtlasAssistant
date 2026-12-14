@@ -1,4 +1,4 @@
-"""Publish one independent event per plant observation, not a manifest rewrite."""
+"""Publish independent events to a plant's journal."""
 from datetime import datetime, timezone
 import getpass
 import json
@@ -14,9 +14,14 @@ def append_observation(project, text, xyz, camera):
     if not text.strip():
         raise ValueError("An observation cannot be empty.")
     term, kind = match_keyword(text, load_vocabulary())
-    event = dict(version=1, action="observation", id=uuid4().hex,
+    return append_event(project, "observation", xyz=xyz, camera_3d=camera, text=text,
+                        keyword=term, keyword_type=kind)
+
+
+def append_event(project, action, **details):
+    event = dict(version=1, action=action, id=uuid4().hex,
                  timestamp=datetime.now(timezone.utc).isoformat(), user=getpass.getuser(),
-                 xyz=xyz, camera_3d=camera, text=text, keyword=term, keyword_type=kind)
+                 instance=os.environ.get("RICE_ATLAS_INSTANCE", "standard"), **details)
     journal = Path(project) / "journal"
     try:
         journal.mkdir()

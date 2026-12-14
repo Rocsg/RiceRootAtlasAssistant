@@ -49,6 +49,19 @@ class DiskProjectsTests(unittest.TestCase):
             dp.match_population(self.old, [self.raw.name, "other"])
         self.assertFalse(list(self.old.glob(".before*")))
 
+    def test_mounted_training_inventory_includes_both_population_layouts(self):
+        nested = self.disk / PROJECTS / self.raw.name / "populations" / "Nested"
+        nested.mkdir(parents=True)
+        (nested / POPULATION).write_text((self.old / POPULATION).read_text())
+        offline = self.root / "SUNRICE_02_2TB" / PROJECTS / "Offline"
+        offline.mkdir(parents=True)
+        (offline / POPULATION).write_text("{}")
+        with patch.object(dp, "scan_disks", side_effect=lambda root: scan_disks(
+                root, mounted=lambda path: path == self.disk)):
+            folders, issues = dp.mounted_populations(self.root)
+        self.assertCountEqual(folders, [self.old, nested])
+        self.assertEqual(issues, [])
+
     def test_inventory_continues_after_bad_tiffs_among_sidecars(self):
         self.app = QApplication.instance() or QApplication([])
         mixed = self.disk / "000_mixed"
