@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
@@ -14,6 +15,55 @@ from rice_root_atlas_assistant.project import read_project, write_project
 
 
 class SharedModelTests(unittest.TestCase):
+    def test_dev_inference_selects_newest_compatible_file_per_model_without_writes(self):
+        from rice_root_atlas_assistant import junction, joint_tissue, junction_detectors
+
+        with TemporaryDirectory() as tmp:
+            dev, official = Path(tmp)/"dev", Path(tmp)/"official"
+            head = dict(architecture=junction.ARCH, encoder_sha256=lib.net.SHA256,
+                        head={"h": [1.]}, tail={"t": [1.]})
+            pilot = dict(version=1, classes=list(joint_tissue.CLASSES),
+                         pitch_um=junction_detectors.PITCH_UM, weights=[[1., 2., 3., 4.]]*21)
+            local, remote = junction.model_path(dev), junction.model_path(official)
+            for path, data, timestamp in (
+                    (local, head, 10), (remote, head, 20),
+                    (junction_detectors.checkpoint("joint_tissue", dev), pilot, 20),
+                    (junction_detectors.checkpoint("joint_tissue", official), pilot, 10)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(data))
+                os.utime(path, (timestamp, timestamp))
+            with patch.dict(os.environ, RICE_ATLAS_LIBRARY=str(dev),
+                            RICE_ATLAS_INFERENCE_LIBRARY=str(official)), \
+                    patch.object(junction, "HEAD_SHAPES", {"h": (1,)}), \
+                    patch.object(lib.net, "_TAIL", {"t": (1,)}):
+                self.assertEqual(junction.model_path(), remote)
+                self.assertEqual(junction.model_path(dev), local)
+                self.assertEqual(junction_detectors.checkpoint("joint_tissue"),
+                                 junction_detectors.checkpoint("joint_tissue", dev))
+                self.assertEqual(json.loads(local.read_text()), head)
+                remote.write_text(json.dumps(dict(head, architecture="legacy")))
+                with self.assertLogs("rice_root_atlas_assistant.model_selection", level="WARNING"):
+                    self.assertEqual(junction.model_path(), local)
+                remote.unlink()
+                self.assertEqual(junction.model_path(), local)
+
+    def test_versioned_root_inference_follows_new_weights_not_the_training_destination(self):
+        with TemporaryDirectory() as tmp:
+            dev, official = Path(tmp)/"dev", Path(tmp)/"official"
+            for library, key, time in ((dev, "a"*32, 10), (official, "b"*32, 20)):
+                version = library/"versions"/key
+                version.mkdir(parents=True)
+                (version/"version.json").write_text(json.dumps(dict(id=key, created="2026-01-01")))
+                (version/"centre.pt").write_bytes(b"model")
+                os.utime(version/"centre.pt", (time, time))
+            with patch.dict(os.environ, RICE_ATLAS_INFERENCE_LIBRARY=str(official)), \
+                    patch.object(lib.net, "load") as load:
+                self.assertEqual(lib.inference_path(dev), lib.active_path(official))
+                self.assertTrue(lib.active_path(dev).is_relative_to(dev))
+                os.utime(lib.active_path(dev), (30, 30))
+                self.assertEqual(lib.inference_path(dev), lib.active_path(dev))
+                self.assertEqual(load.call_count, 2)
+
     def test_tail_checkpoint_snapshot_survives_incomplete_epoch(self):
         ranker = lib.tail_ranker
         torch = lib.net._torch()
@@ -530,6 +580,7 @@ class SharedModelTests(unittest.TestCase):
             from napari.components import ViewerModel
             app = QApplication.instance() or QApplication([])
             with patch.object(lib, "library_folder", return_value=library), \
+                    patch("rice_root_atlas_assistant.shared_panel.mounted_populations", return_value=([], [])), \
                     patch("rice_root_atlas_assistant.shared_panel.ROOT_TUNE_TAIL", False):
                 panel = SharedPanel(None)
                 self.assertEqual(panel.selected(), {key})

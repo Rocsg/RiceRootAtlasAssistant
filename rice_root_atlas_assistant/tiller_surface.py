@@ -10,6 +10,7 @@ from . import joint_segformer3d as joint, junction_detectors as jd, neural_track
 from .population import read_population, source_allowed
 from .project import read_project
 from .shared_model import catalogue, library_folder
+from .model_selection import inference_file
 from .shoot_points import FIELD
 from .transition_smoothing import smooth_crossings
 from .training_events import logged_training, scalars
@@ -25,7 +26,8 @@ BATCH = 6
 
 
 def checkpoint(library=None):
-    return (library or library_folder())/"shoot-models"/f"{ARCH}.pt"
+    name = f"shoot-models/{ARCH}.pt"
+    return library/name if library is not None else inference_file(library_folder(), name, _load_model)
 
 
 def radial_grid(point, t0, voxel, half):
@@ -356,17 +358,23 @@ def fit(scans, candidate, rng, check, progress):
                   if error is not None else " · no validation points"))
 
 
+def _load_model(path):
+    t = net._torch()
+    rec = t.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(rec, dict) or rec.get("arch") != ARCH or rec.get("encoder_sha256") != net.SHA256:
+        raise ValueError("Incompatible radial model. Train per-tiller leaf transition again.")
+    model = network(t, {k: rec["state"][f"encoder.{i}"] for i,k in enumerate(rec["names"])})
+    model.load_state_dict(rec["state"])
+    return model
+
+
 def surface(volume, point, voxel, masks, noise, library=None, *, t0, return_grid=False, capture=None):
     t = net._torch()
     device, _ = net._backend()
-    if not checkpoint(library).is_file():
+    path = checkpoint(library)
+    if not path.is_file():
         raise ValueError("Train the 40 mm cube per-tiller leaf transition model in Shared models first.")
-    rec = t.load(checkpoint(library), map_location="cpu", weights_only=True)
-    if rec.get("arch") != ARCH or rec.get("encoder_sha256") != net.SHA256:
-        raise ValueError("Incompatible radial model. Train per-tiller leaf transition again.")
-    model = network(t, {k: rec["state"][f"encoder.{i}"] for i,k in enumerate(rec["names"])}).to(device)
-    model.load_state_dict(rec["state"])
-    model.eval()
+    model = _load_model(path).to(device).eval()
     cube = sample_cube(volume, t0, voxel, masks, noise, lambda: None)
     image, coords = patch_at(cube, point, t0, voxel, HALF, volume.shape)
     with t.inference_mode():

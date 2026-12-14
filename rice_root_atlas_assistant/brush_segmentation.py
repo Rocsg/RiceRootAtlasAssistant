@@ -9,6 +9,7 @@ from . import joint_segformer3d as joint, shoot_brush as brush, tiller_surface a
 from .population import read_population, source_allowed
 from .project import read_project
 from .shared_model import catalogue, library_folder
+from .model_selection import inference_file
 from .training_events import logged_training, scalars
 
 ARCH = "junction-tiller-brush-whole372-v1"
@@ -16,10 +17,11 @@ EPOCHS = 40
 
 
 def checkpoint(library=None):
-    return (library or library_folder())/"shoot-models"/f"{ARCH}.pt"
+    name = f"shoot-models/{ARCH}.pt"
+    return library/name if library is not None else inference_file(library_folder(), name, _load_model)
 
 
-def raster(stamps, shape, origin, step):
+def raster(stamps, shape, origin, step, *, keep_small=False):
     labels = np.zeros(shape,np.uint8)
     for s in stamps:
         center = (np.array(s["center"])-origin)/step
@@ -39,8 +41,21 @@ def raster(stamps, shape, origin, step):
         region = tuple(slice(a,b) for a,b in zip(lo,hi))
         grid = np.ogrid[region]
         mask = sum((p-c)**2 for k,(p,c) in enumerate(zip(grid,center)) if k!=axis) <= radius**2
+        if keep_small and not mask.any():
+            nearest = np.floor(center+.5).astype(int)
+            if np.all((nearest >= 0) & (nearest < shape)):
+                labels[tuple(nearest)] = s["label"]
+            continue
         np.copyto(labels[region],s["label"],where=mask)
     return labels
+
+
+def apply_joint_brush(labels, stamps, origin, step, valid):
+    """Brush 1/2/3 match network labels. Brush 4 is explicit background; 0 erases."""
+    marks = raster(stamps, labels.shape, origin, step, keep_small=True)
+    painted = (marks != 0) & valid
+    marks[marks == 4] = 0
+    labels[painted] = marks[painted]
 
 
 def scans(library, selected, tmp, check, report):
@@ -158,18 +173,23 @@ def predict(editor):
                         editor.stakes,editor.background_noise)
 
 
+def _load_model(file):
+    t = joint.net._torch()
+    r = t.load(file,map_location="cpu",weights_only=True)
+    if not isinstance(r, dict) or r.get("arch")!=ARCH:
+        raise ValueError("Incompatible brush model.")
+    model = joint.model_for(t,{k:r["state"][f"encoder.{i}"] for i,k in enumerate(r["names"])},2)
+    model.load_state_dict(r["state"])
+    return model
+
+
 def predict_cube(volume,t0,voxel,stakes,noise,*,check=lambda:None):
     file = checkpoint()
     if not file.is_file():
         raise ValueError("Click 'Train jonction/tiller from brush' in Shared models first.")
     t = joint.net._torch()
     device,_ = joint.net._backend()
-    r = t.load(file,map_location="cpu",weights_only=True)
-    if r.get("arch")!=ARCH:
-        raise ValueError("Incompatible brush model.")
-    model = joint.model_for(t,{k:r["state"][f"encoder.{i}"] for i,k in enumerate(r["names"])},2)
-    model.load_state_dict(r["state"])
-    model.to(device).eval()
+    model = _load_model(file).to(device).eval()
     t0 = np.asarray(t0)
     x,_,tissue = radial.sample_cube(volume,t0,voxel,stakes,noise,check)
     with t.inference_mode():

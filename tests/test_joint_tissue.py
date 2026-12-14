@@ -7,6 +7,27 @@ from rice_root_atlas_assistant import joint_tissue as joint
 
 
 class JointTissueTests(unittest.TestCase):
+    def test_brush_wins_over_history_and_ignores_unpainted_and_invalid_voxels(self):
+        axes = [np.arange(12)]*3
+        valid = np.ones((12,)*3, bool)
+        valid[4, 4, 5] = False
+        state = dict(talles=[[6]*3], junction_slot=1, spline_settings_um=[100],
+                     racines=[dict(review=dict(path=True), path=[[2, 2, 2], [2, 2, 5]])])
+        stamps = [dict(center=[2, 2, 2], radius=1, label=4, axis=0),
+                  dict(center=[4, 4, 4], radius=1, label=2, axis=-1),
+                  dict(center=[7, 7, 7], radius=1, label=3, axis=-1),
+                  dict(center=[9, 9, 9], radius=1, label=1, axis=-1),
+                  dict(center=[9, 9, 9], radius=1, label=0, axis=-1)]
+        with patch.object(joint.jd, "axis_cells", return_value=np.array([[2, 2], [2, 2], [2, 5]])):
+            labels = joint.joint_labels(state, None, axes, 1, 100, valid, valid, stamps=stamps)
+        self.assertEqual(labels[2, 2, 2], 0)
+        self.assertEqual(labels[2, 2, 5], 1)
+        self.assertEqual(labels[4, 4, 4], 2)
+        self.assertEqual(labels[7, 7, 7], 3)
+        self.assertEqual(labels[4, 4, 5], -1)
+        self.assertEqual(labels[9, 9, 9], -1)
+        self.assertEqual(labels[0, 0, 0], -1)
+
     def test_root_validation_excludes_unknown_and_distinguishes_false_positives(self):
         from rice_root_atlas_assistant.joint_segformer3d import matrix, metric_text, validation_metrics
         cm = matrix(np.array([1, 1, 1, 2, 2, 0, -1]), np.array([1, 1, 2, 1, 2, 1, 1]))

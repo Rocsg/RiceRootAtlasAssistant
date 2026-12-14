@@ -321,6 +321,7 @@ class Workspace(QWidget):
             if not previous.can_leave():
                 return
             previous.save_navigation()
+            self.cache_plant_thumbnail(previous)
             previous.viewer.dims.events.current_step.disconnect(previous.slice_focus)
             previous.viewer.dims.events.ndisplay.disconnect(previous.resize_validated_centers)
         editor = Assistant(self.viewer)
@@ -328,7 +329,7 @@ class Workspace(QWidget):
         self.pages.addWidget(editor)
         self.pages.setCurrentWidget(editor)
         try:
-            editor.center_flow.use_library(shared_model.active_path(shared_model.library_folder()))
+            editor.center_flow.use_library(shared_model.inference_path(shared_model.library_folder()))
             if self.population is not None:
                 editor.shared_population = self.population
                 threshold = read_population(self.population).get("reference_threshold")
@@ -365,10 +366,7 @@ class Workspace(QWidget):
                     editor.message(f"Plant opened; saved view could not be restored: {exc}")
                 label = editor.project.name
                 if self.population is not None:
-                    try:
-                        cache_thumbnail(editor.project, editor.volume)
-                    except (ValueError, OSError) as exc:
-                        editor.message(f"Plant opened; thumbnail was not saved: {exc}")
+                    self.cache_plant_thumbnail(editor)
                     for entry in read_population(self.population)["plants"]:
                         if (self.population / entry["project"]).resolve() == editor.project.resolve():
                             label = entry["id"] + (" · Archi" if entry.get("associated") else "")
@@ -404,6 +402,13 @@ class Workspace(QWidget):
         self.pages.removeWidget(editor)
         editor.deleteLater()
 
+    def cache_plant_thumbnail(self, editor):
+        if self.population is not None and editor.project is not None:
+            try:
+                cache_thumbnail(editor.project, editor.volume, editor.loaded_state)
+            except (ValueError, OSError) as exc:
+                editor.message(f"Could not save population thumbnail: {exc}")
+
     def show_editor(self):
         self.pages.setCurrentWidget(self.editor)
         self.back.setText(self.editor_back_label())
@@ -432,6 +437,7 @@ class Workspace(QWidget):
             return
         if self.editor is not None and self.dashboard is not None:
             self.editor.save_navigation()
+            self.cache_plant_thumbnail(self.editor)
             self.editor_context = self.context.text()
             self.pages.setCurrentWidget(self.dashboard)
             self.back.setText("Back to plant")

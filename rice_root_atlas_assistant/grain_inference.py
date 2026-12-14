@@ -11,6 +11,7 @@ from .grain_training import ARCH, PATCH, PITCH_UM, predict, sample_patch
 from .junction import grid_count
 from .ray_pick import section_masks
 from .shared_model import library_folder
+from .model_selection import inference_file
 
 
 THRESHOLD = .5
@@ -24,22 +25,28 @@ MIN_RANK = .35
 
 
 def model_path():
-    return library_folder()/"grain"/"model.pt"
+    return inference_file(library_folder(), "grain/model.pt", _load_head)
+
+
+def _load_head(path):
+    t = net._torch()
+    payload = t.load(path, weights_only=True, map_location="cpu")
+    if not isinstance(payload, dict) or (payload.get("architecture"), payload.get("encoder_sha256"), payload.get("patch"),
+            payload.get("pitch_um")) != (ARCH, net.SHA256, PATCH, PITCH_UM):
+        raise ValueError(f"Incompatible grain checkpoint. Use Train grain model to train at {PITCH_UM} µm.")
+    if not isinstance(payload.get("tail"), dict) or payload["tail"].keys() != net._TAIL.keys():
+        raise ValueError("Incomplete grain encoder checkpoint.")
+    head = t.nn.ModuleList([t.nn.Conv3d(32, 32, 1), t.nn.Conv3d(32, 1, 3, padding=1)])
+    head.load_state_dict(payload["head"])
+    return payload["tail"], head
 
 
 def load_predictor(path):
     t = net._torch()
-    payload = t.load(path, weights_only=True, map_location="cpu")
-    if (payload.get("architecture"), payload.get("encoder_sha256"), payload.get("patch"),
-            payload.get("pitch_um")) != (ARCH, net.SHA256, PATCH, PITCH_UM):
-        raise ValueError(f"Incompatible grain checkpoint. Use Train grain model to train at {PITCH_UM} µm.")
+    tail, head = _load_head(path)
     device = net._backend()[0]
     encoder, _ = net.initial_ranker()
-    if payload["tail"].keys() != net._TAIL.keys():
-        raise ValueError("Incomplete grain encoder checkpoint.")
-    encoder = {k: payload["tail"].get(k, v).to(device) for k, v in encoder.items()}
-    head = t.nn.ModuleList([t.nn.Conv3d(32, 32, 1), t.nn.Conv3d(32, 1, 3, padding=1)])
-    head.load_state_dict(payload["head"])
+    encoder = {k: tail.get(k, v).to(device) for k, v in encoder.items()}
     head.to(device).eval()
 
     def run(patch):

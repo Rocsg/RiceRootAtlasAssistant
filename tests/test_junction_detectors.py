@@ -10,6 +10,33 @@ from rice_root_atlas_assistant import junction_detectors as jd, junction_mask as
 
 
 class JunctionDetectorTests(unittest.TestCase):
+    def test_joint_training_accepts_brush_only_and_never_uses_the_predicted_map(self):
+        import tifffile
+        from rice_root_atlas_assistant import shoot_brush
+        from rice_root_atlas_assistant.population import create_population, add_plant, read_population
+        from rice_root_atlas_assistant.project import read_project, write_project
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            create_population(folder)
+            volume = np.indices((33,)*3).sum(axis=0).astype("uint8")
+            tifffile.imwrite(folder/"source.tif", volume)
+            add_plant(folder, folder/"source.tif", "plant", {})
+            project = folder/read_population(folder)["plants"][0]["project"]
+            marks = [dict(center=[16, 16, i], radius=1, axis=0, label=k)
+                     for i, k in zip((4, 12, 20, 28), (1, 2, 3, 4))]
+            state = dict(read_project(project), talles=[[16]*3], junction_slot=1,
+                         spline_settings_um=[25, 1000, 50], joint_region_map={"file": "not-training-data.npz"})
+            state[shoot_brush.JOINT_FIELD] = marks
+            write_project(project, state)
+            with patch.object(jd, "catalogue", return_value={"key": {"folder": str(folder)}}):
+                scans = list(jd.specimens(folder, ["key"], "joint_tissue", lambda _: None, lambda: None,
+                                          pitch_um=100, offsets=np.arange(-4, 5)*100, include_brush=True))
+            (_, _, y, known), = scans
+            np.testing.assert_array_equal(y[4, 4, [1, 3, 5, 7]], [1, 2, 3, 0])
+            self.assertEqual(known.sum(), 4)
+            self.assertEqual(y[4, 4, 4], -1)
+
     def test_axis_targets_exclude_the_estimated_tiller_connection(self):
         axes = tuple(np.arange(16) for _ in range(3))
         root = {"path": [[9, 6, 6], [12, 6, 6]], "review": {"path": True},

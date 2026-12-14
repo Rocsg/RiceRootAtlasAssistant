@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .shared_model import library_folder
+from .model_selection import newest, official_library
 
 
 BACKBONE = "nvidia/mit-b1"
@@ -15,6 +16,19 @@ def checkpoint_folder():
     if override:
         return Path(override).expanduser().resolve()
     return library_folder()/"shoot-transition-b1"
+
+
+def inference_folder():
+    local = checkpoint_folder()
+    official = official_library()
+    if official is None or os.getenv("RICE_ATLAS_SHOOT_MODEL"):
+        return local
+
+    def weights(folder):
+        return folder/CHECKPOINT if (folder/CHECKPOINT).is_file() else folder/"model.safetensors"
+
+    selected = newest(weights(local), weights(official/"shoot-transition-b1"), _load_model)
+    return selected.parent if selected else local
 
 
 def backend():
@@ -81,16 +95,13 @@ def save(model, folder, *, context, packed=False):
     save_model(model, folder/"model.safetensors")
 
 
-def load_predictor(folder):
+def _load_model(weights):
     torch, config, encoder = backend()
     from safetensors import SafetensorError, safe_open
     from safetensors.torch import load_model
 
-    folder = Path(folder)
-    weights = folder/CHECKPOINT
-    packed = weights.is_file()
-    if not packed:
-        weights = folder/"model.safetensors"
+    folder = weights.parent
+    packed = weights.name == CHECKPOINT
     if not weights.is_file():
         raise ValueError(f"No shoot model weights in {folder}.")
     if packed:
@@ -108,6 +119,14 @@ def load_predictor(folder):
         load_model(model, weights)
     except SafetensorError as exc:
         raise ValueError(f"Cannot read shoot model weights: {exc}") from exc
+    return model, config.shoot_context
+
+
+def load_predictor(folder):
+    torch, _, _ = backend()
+    folder = Path(folder)
+    weights = folder/CHECKPOINT
+    model, context = _load_model(weights if weights.is_file() else folder/"model.safetensors")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model.to(device).eval()
 
@@ -115,4 +134,4 @@ def load_predictor(folder):
         with torch.inference_mode():
             return model(torch.as_tensor(images, device=device, dtype=torch.float32)).sigmoid().cpu().numpy()
 
-    return predict, config.shoot_context
+    return predict, context

@@ -1,3 +1,4 @@
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,11 +7,12 @@ from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from qtpy.QtCore import QPoint, Qt
+from qtpy.QtCore import QPoint, QSettings, Qt
 from qtpy.QtTest import QTest
 from qtpy.QtWidgets import QApplication, QComboBox, QSplitter
 
 from rice_root_atlas_assistant import shared_panel, stake_segformer3d
+from rice_root_atlas_assistant.project import MANIFEST
 from rice_root_atlas_assistant.training_events import TrainingDetail, VALIDATION_PREFIX
 from rice_root_atlas_assistant.training_storage import TrainingStorage, measure
 
@@ -51,9 +53,54 @@ class SharedPanelTests(unittest.TestCase):
                 self.assertEqual(shared_panel.lib.library_folder(), Path(folder).resolve())
 
     def setUp(self):
+        state = TemporaryDirectory()
+        self.addCleanup(state.cleanup)
+        settings = patch.object(shared_panel, "training_selection",
+                                side_effect=lambda: QSettings(str(Path(state.name)/"selection.ini"),
+                                                             QSettings.IniFormat))
+        settings.start()
+        self.addCleanup(settings.stop)
+        discovery = patch.object(shared_panel, "mounted_populations", return_value=([], []))
+        self.discovery = discovery.start()
+        self.addCleanup(discovery.stop)
         role = patch.object(shared_panel.admin, "is_admin", return_value=True)
         role.start()
         self.addCleanup(role.stop)
+
+    def test_discovered_populations_share_exclusions_across_independent_libraries(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+
+            def population(name, key):
+                path = root / name
+                (path / "plant").mkdir(parents=True)
+                (path / "plant" / MANIFEST).write_text("{}")
+                (path / shared_panel.POPULATION).write_text(json.dumps({
+                    "type": "population", "version": 1, "population_id": key,
+                    "plants": [{"id": "p", "project": "plant", "metadata": {}}]}))
+                return path
+
+            first = population("First", "1"*32)
+            second = population("Second", "2"*32)
+            self.discovery.return_value = ([first], [])
+            with patch.object(shared_panel.lib, "library_folder", return_value=root/"dev"):
+                dev = shared_panel.SharedPanel(None)
+                self.addCleanup(dev.close)
+                self.assertEqual(dev.selected(), {"1"*32})
+                self.assertEqual(shared_panel.lib.catalogue(dev.library), {})
+                dev.pops.item(0).setCheckState(Qt.Unchecked)
+
+            self.discovery.return_value = ([first, second], [])
+            with patch.object(shared_panel.lib, "library_folder", return_value=root/"official"), \
+                    patch.object(shared_panel, "create_worker") as create:
+                official = shared_panel.SharedPanel(None)
+                self.addCleanup(official.close)
+                self.assertEqual(official.selected(), {"2"*32})
+                official.junction_training.click()
+                self.assertEqual(create.call_args.args[2], ["2"*32])
+                self.assertEqual(set(shared_panel.lib.catalogue(official.library)), {"2"*32})
+                self.assertEqual(shared_panel.lib.catalogue(dev.library), {})
+                official.finished()
 
     def test_regular_user_cannot_start_training(self):
         with TemporaryDirectory() as folder, \

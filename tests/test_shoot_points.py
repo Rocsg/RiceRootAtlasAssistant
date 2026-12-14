@@ -91,6 +91,70 @@ class PointDialogTests(unittest.TestCase):
         self.app.processEvents()
         return dialog
 
+    def test_joint_brush_drag_undo_save_and_prediction_are_independent_of_contours(self):
+        from rice_root_atlas_assistant import brush_map, shoot_brush
+
+        editor = self.editor
+        original = editor.loaded_state["junction_mask"]
+        base = np.ones(editor.volume.shape, np.int8)
+        brush_map.save(editor, (base, np.zeros(3), 1.), [], joint=True)
+        wizard = PlantWizard(editor, only="junction_mask")
+        self.addCleanup(wizard.close)
+        wizard.begin()
+        wizard.show()
+        wizard.activateWindow()
+        self.app.processEvents()
+        views = wizard.junction_mask_views
+        brush = views.brush
+        self.assertIs(views.tabs.currentWidget(), brush)
+        self.assertIsNotNone(brush.grid)
+        brush.radius.setValue(1)
+        brush.classes.setCurrentIndex(3)
+        xy = brush.planes[0]
+        pos = xy.image_rect.center()
+        end = pos + QPoint(xy.image_rect.width()//5, 0)
+        QTest.mousePress(xy.image, Qt.LeftButton, pos=pos)
+        QTest.mouseMove(xy.image, end)
+        QTest.mouseRelease(xy.image, Qt.LeftButton, pos=end)
+        self.assertGreater(len(brush.stamps), 1)
+        QTest.keyClick(wizard, Qt.Key_Z, Qt.ControlModifier)
+        QTest.qWait(150)  # QPushButton shortcuts animate before emitting clicked.
+        self.assertEqual(brush.stamps, [])
+        QTest.mouseClick(xy.image, Qt.LeftButton, pos=pos)
+        point = tuple(brush.stamps[0]["center"])
+        self.assertEqual([p.slider.value() for p in brush.planes], list(point))
+        self.assertNotIn(shoot_brush.JOINT_FIELD, read_project(editor.project))
+        wizard.apply.click()
+        state = read_project(editor.project)
+        self.assertEqual(state["junction_mask"], original)
+        self.assertEqual(state[shoot_brush.JOINT_FIELD][0]["label"], 4)
+        self.assertNotIn(shoot_brush.FIELD, state)
+        self.assertEqual(brush_map.load(editor, field=brush_map.JOINT)[0][point], 1)
+        self.assertEqual(brush_map.load(editor, corrected=True, field=brush_map.JOINT)[0][point], 0)
+
+    def test_joint_brush_without_mask_recovers_and_saves_only_human_stamps(self):
+        from rice_root_atlas_assistant import shoot_brush
+
+        del self.editor.loaded_state["junction_mask"]
+        write_project(self.editor.project, self.editor.loaded_state)
+        wizard = PlantWizard(self.editor, only="junction_mask")
+        wizard.begin()
+        brush = wizard.junction_mask_views.brush
+        brush.mode.setCurrentIndex(0)
+        brush.planes[1].picked.emit((5, 4, 9))
+        self.assertTrue(wizard.apply.isEnabled())
+        wizard.reject()
+        self.assertNotIn(shoot_brush.JOINT_FIELD, read_project(self.editor.project))
+        reopened = PlantWizard(self.editor, only="junction_mask")
+        self.addCleanup(reopened.close)
+        reopened.begin()
+        self.assertEqual(reopened.junction_mask_views.brush.stamps, brush.stamps)
+        reopened.apply.click()
+        saved = read_project(self.editor.project)
+        self.assertNotIn("junction_mask", saved)
+        self.assertEqual(saved[shoot_brush.JOINT_FIELD][0]["axis"], 1)
+        self.assertFalse((self.editor.project/"junction-mask-draft.npz").exists())
+
     def test_brush_ball_syncs_only_on_click_and_disk_does_not_save_until_commit(self):
         from rice_root_atlas_assistant.shoot_brush_views import BrushDialog
         from rice_root_atlas_assistant.shoot_brush import FIELD as BRUSH

@@ -55,7 +55,7 @@ class PlantWizard(QDialog):
             "shoot": "Redefine shoot boundary",
             "grain": "Redefine grain",
             "stones": "Review stones",
-            "junction_mask": "Review root-shoot junction mask",
+            "junction_mask": "Root, junction and grain segmentation",
         }[only])
         self.setModal(True)
         self.editor = editor
@@ -332,6 +332,8 @@ class PlantWizard(QDialog):
             joint = result.pop("_atlas_joint",None)
             if joint is not None:
                 from . import brush_map
+                if views.brush is not None:
+                    views.brush.set_prediction(joint[0])
                 try:
                     brush_map.save(self.editor,joint[0],[],joint=True,revision=joint[1])
                 except (ValueError,OSError) as exc:
@@ -774,6 +776,7 @@ class PlantWizard(QDialog):
                 else:
                     self.accept()
             elif self.stage == "junction_mask":
+                from . import shoot_brush
                 from .junction_mask import validate_annotation
 
                 views = self.junction_mask_views
@@ -787,11 +790,16 @@ class PlantWizard(QDialog):
                             QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                         return
                     views.apply_pending_contours()
-                record = views.annotation()
-                validate_annotation(record, self.editor.volume.shape)
-                self.editor.save_wizard_state(junction_mask=record)
+                updates = {}
+                if views.brush_dirty:
+                    updates[shoot_brush.JOINT_FIELD] = list(views.brush.stamps)
+                if views.mask_dirty or not updates:
+                    record = views.annotation()
+                    validate_annotation(record, self.editor.volume.shape)
+                    updates["junction_mask"] = record
+                self.editor.save_wizard_state(**updates)
                 views.clear_recovery()
-                self.log_event(f"Root-shoot junction mask saved with {len(record['manual_slices'])} manual slices.")
+                self.log_event(f"Saved junction annotations: {', '.join(updates)}.")
                 self.accept()
             else:
                 if (self.saved_stake_snapshot is not None and
@@ -1044,7 +1052,7 @@ class PlantWizard(QDialog):
         self.status.setText("Save brush annotations or corrections in their editor. No single shoot Z is needed.")
 
     def open_legacy_shoot_z(self):
-        from .shoot_model import checkpoint_folder, load_predictor
+        from .shoot_model import inference_folder, load_predictor
         from .shoot_points import FIELD
         from .shoot_transition import ShootCrop, locate, saved_annotation
         from .shoot_views import ShootViews
@@ -1070,7 +1078,7 @@ class PlantWizard(QDialog):
         self.junction_layout.addWidget(no_boundary)
         self.apply.setText("Save shoot boundary Z")
         self.apply.setEnabled(True)
-        folder = checkpoint_folder()
+        folder = inference_folder()
         available = any((folder/name).is_file() for name in ("active.safetensors", "model.safetensors"))
         def run_model():
             self.keep_shoot_absence = False
@@ -1444,7 +1452,7 @@ class PlantWizard(QDialog):
 
         self.stage = "junction_mask"
         if self.only is None:
-            self.setWindowTitle("Plant wizard · Step 7 of 7: Root-shoot junction mask")
+            self.setWindowTitle("Plant wizard · Step 7 of 7: Root, junction and grain segmentation")
         for control in (self.preview, self.slider, self.position, self.manual, self.inspect,
                         self.zoom, self.correct, self.material, self.margin):
             control.hide()
@@ -1472,10 +1480,13 @@ class PlantWizard(QDialog):
         if joint_checkpoint().is_file():
             detectors += ("joint_segformer3d",)
         views = self.junction_mask_views = JunctionMaskViews(
-            editor.volume, limits, t0, voxel_um, shoot_z, origin, step, size, saved, detectors=detectors)
+            editor.volume, limits, t0, voxel_um, shoot_z, origin, step, size, saved, detectors=detectors,
+            editor=editor)
         self.junction_layout.addWidget(views, 1)
 
         def update_save():
+            self.apply.setText("Save brush and contours" if views.brush_dirty and views.mask_dirty else
+                               "Save brush annotations" if views.brush_dirty else "Save reviewed junction mask")
             self.apply.setEnabled(self.future is None and views.can_review_save)
             self.apply.setToolTip(
                 "Apply pending contours and interpolate between marked slices before saving."
@@ -1495,16 +1506,15 @@ class PlantWizard(QDialog):
             self.status.setText("Recovered the junction draft. Review it before saving; the project mask is unchanged.")
         elif saved:
             if step < saved["step"]:
-                self.status.setText("Saved mask shown on a finer grid. Manual slices stay at the same Z. "
+                self.status.setText("Junction contours shows the mask on a finer grid. Manual slices stay at the same Z. "
                                     "Redraw any contours that need more detail.")
             else:
-                self.status.setText("Review the saved junction mask or draw replacement contours.")
+                self.status.setText("Paint tissues or open Junction contours to review the saved mask.")
         elif editor.loaded_state.get("junction_mask") is not None:
             self.status.setText("Saved junction mask uses another T0, shoot boundary or calibration. "
                                 "It has not been applied or changed; review before saving a replacement.")
         else:
-            self.status.setText("Start with an empty mask. Draw and apply contours on several slices; "
-                                "the mask is interpolated between marked slices only.")
+            self.status.setText("Paint examples in the three views, or use Junction contours for a slice mask.")
         update_save()
 
     def manual_stake(self):

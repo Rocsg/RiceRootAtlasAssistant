@@ -11,10 +11,45 @@ from qtpy.QtWidgets import QApplication
 
 from rice_root_atlas_assistant.core import GrowthGuard, trace_from_interior
 from rice_root_atlas_assistant.project import read_project, write_project
+from rice_root_atlas_assistant.root_target import find_target, repair_side
 from rice_root_atlas_assistant.widget import Assistant
 
 
 class InteriorTests(unittest.TestCase):
+    def test_3d_target_matches_a_tilted_tube_and_draws_two_mm(self):
+        z, y, x = np.ogrid[-80:81, -80:81, -80:81]
+        slope = np.tan(np.deg2rad([7.5, -5]))
+        tube = ((x-z*slope[1])**2 + (y-z*slope[0])**2 <= 8**2).astype("uint8")*150
+        target = find_target(tube, [80, 85, 86], [3, 85, 86], 25)
+        dz, dy, dx = target.center-80
+        np.testing.assert_allclose([dy, dx], dz*slope, atol=1.5)
+        np.testing.assert_allclose(target.direction[1:]/target.direction[0], slope, atol=.05)
+        vertices, _ = target.mesh()
+        self.assertAlmostEqual(np.linalg.norm(vertices[0]-vertices[32])*25, 2000, places=2)
+        with self.assertRaisesRegex(ValueError, "No consistent"):
+            find_target(np.zeros_like(tube), [80, 85, 86], [3, 85, 86], 25)
+        with self.assertRaisesRegex(ValueError, "No .*root"):
+            find_target(np.random.default_rng(42).normal(100, 10, tube.shape),
+                        [80, 85, 86], [3, 85, 86], 25)
+
+    def test_3d_repair_trims_one_mm_along_selected_side_without_crossing_seed(self):
+        from unittest.mock import Mock
+        editor = Mock(manual_preview=None, center_corrections=[], anchors=[60])
+        editor.fit_fields = [Mock()]
+        editor.fit_fields[0].value.return_value = 25
+        volume = np.zeros((141, 40, 40), dtype="uint8")
+        volume[:, 17:24, 17:24] = 170
+        editor.volume = volume
+        editor.proposal = np.array([[z, 20, 20] for z in range(10, 131)])
+        editor.interior_click = [70, 20, 20]
+        for inward, target_z, join_z in ((True, 15, 55), (False, 125, 85), (True, 46, 70)):
+            repair_side(editor, [target_z, 20, 22], inward)
+            path, anchors = editor.replace.call_args.args
+            np.testing.assert_array_equal(path[0 if inward else -1], [target_z, 20, 22])
+            self.assertIn([join_z, 20, 20], path[anchors].tolist())
+            np.testing.assert_array_equal(path[-61:] if inward else path[:61],
+                                          editor.proposal[-61:] if inward else editor.proposal[:61])
+
     @staticmethod
     def tube():
         z,y,x = np.ogrid[:65,:32,:32]

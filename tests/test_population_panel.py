@@ -119,12 +119,43 @@ class PopulationPanelTests(unittest.TestCase):
     def test_thumbnail_projection_and_reuse(self):
         volume = np.zeros((20, 7, 33), np.uint8)
         volume[5, 6, 12] = 100
-        path = ui.cache_thumbnail(self.root, volume)
+        state = {"shape": volume.shape}
+        path = ui.cache_thumbnail(self.root, volume, state)
         image = QImage(str(path))
         self.assertEqual((image.width(), image.height()), (33, 20))
         self.assertEqual(image.pixelColor(12, 5).red(), 255)
         self.assertEqual(image.pixelColor(12, 6).red(), 0)
-        self.assertEqual(ui.cache_thumbnail(self.root, None), path)
+        self.assertEqual(ui.cache_thumbnail(self.root, None, state), path)
+
+    def test_long_thumbnail_recenters_from_middle_to_t0_and_stays_inside_volume(self):
+        volume = np.zeros((60, 3, 10), np.uint8)
+        volume[[2, 30, 48], 2, 4] = 100
+        state = {"shape": volume.shape, "talles": [[2, 0, 4], [48, 0, 4]]}
+        for slot, expected_z in ((None, 5), (2, 4), (1, 2)):
+            with self.subTest(slot=slot):
+                state["junction_slot"] = slot
+                path = ui.cache_thumbnail(self.root, volume, state)
+                image = QImage(str(path))
+                self.assertEqual((image.width(), image.height()), (10, 10))
+                self.assertEqual([z for z in range(10) if image.pixelColor(4, z).red() == 255],
+                                 [expected_z])
+                self.assertEqual(ui.cache_thumbnail(self.root, None, state), path)
+
+    def test_mosaic_reframes_legacy_wide_thumbnail_without_loading_the_scan(self):
+        project = self.add("A")
+        state = dict(read_project(project), shape=[8, 8, 16], talles=[[4, 4, 13]], junction_slot=1)
+        write_project(project, state)
+        cache = project / ui.THUMBNAIL
+        cache.parent.mkdir(exist_ok=True)
+        image = QImage(16, 8, QImage.Format_Grayscale8)
+        image.fill(Qt.black)
+        image.setPixelColor(13, 4, Qt.white)
+        self.assertTrue(image.save(str(cache)))
+        with patch.object(tifffile, "TiffFile", side_effect=AssertionError("dashboard loaded a TIFF")):
+            panel = self.panel()
+        icon = panel.cards.item(0).icon().pixmap(8, 8).toImage()
+        self.assertEqual((icon.width(), icon.height()), (8, 8))
+        self.assertEqual(icon.pixelColor(5, 4).red(), 255)
 
     def test_batch_import_replacement_and_repair(self):
         old = self.root / "existing"

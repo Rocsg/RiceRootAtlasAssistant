@@ -10,6 +10,7 @@ from scipy.spatial.transform import Rotation
 from . import neural_tracker as net, stake
 from .ray_pick import section_masks
 from .shared_model import library_folder
+from .model_selection import inference_file
 from .wizard_profile import phase, timed
 
 
@@ -37,7 +38,13 @@ class JunctionDetection:
 
 
 def model_path(library=None):
-    return (library if library is not None else library_folder()) / "junction" / "head.json"
+    if library is not None:
+        return library / "junction" / "head.json"
+    return inference_file(library_folder(), "junction/head.json", _validate_head)
+
+
+def _validate_head(path):
+    predictor({}, json.loads(path.read_text(encoding="utf-8")))
 
 
 def grid_step(voxel_um):

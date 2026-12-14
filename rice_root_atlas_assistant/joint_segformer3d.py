@@ -9,6 +9,7 @@ from . import junction_detectors as jd, junction_mask, neural_tracker as net, st
 from .joint_tissue import CLASSES
 from .ray_pick import section_masks
 from .shared_model import library_folder
+from .model_selection import inference_file
 from .training_events import logged_training, scalars, validation_names
 
 KIND = "joint_segformer3d"
@@ -22,7 +23,8 @@ SUPERVISED_PER_CLASS = 32_000
 
 
 def checkpoint(library=None):
-    return (library or library_folder())/"junction-detectors"/f"joint-segformer3d-whole{SIZE}-v2.pt"
+    name = f"junction-detectors/joint-segformer3d-whole{SIZE}-v2.pt"
+    return library/name if library is not None else inference_file(library_folder(), name, _load_model)
 
 
 def global_features(t, image, weights, projections):
@@ -210,7 +212,7 @@ def fit(t, weights, scans, device, check, report, fold):
     best, best_score = None, -np.inf
     rng = np.random.default_rng(42)
     if not np.all(np.sum([scan[2] for scan in scans], axis=0) > 0):
-        raise ValueError(f"{fold}: training plants lack one or more of background / axes / junction / grain.")
+        raise ValueError(f"{fold}: training plants lack one or more of background / root / junction / grain.")
     for epoch in range(1, EPOCHS+1):
         check()
         if epoch == WARMUP+1:
@@ -273,7 +275,8 @@ def train_and_activate(library, selected, *, cancelled, progress):
     with TemporaryDirectory(dir=path.parent) as tmp:
         scans = []
         for i, (g, image, labels, _) in enumerate(jd.specimens(
-                library, selected, "joint_tissue", progress, check, pitch_um=PITCH_UM, offsets=OFFSETS)):
+                library, selected, "joint_tissue", progress, check, pitch_um=PITCH_UM, offsets=OFFSETS,
+                include_brush=True)):
             counts = [np.count_nonzero(labels == k) for k in range(4)]
             files = [Path(tmp)/f"{i}-{j}.npy" for j in range(2)]
             for file, a in zip(files, (image, labels)):
@@ -282,7 +285,7 @@ def train_and_activate(library, selected, *, cancelled, progress):
             progress(f"Loaded {g[1]}: {dict(zip(CLASSES, counts))}")
         groups = sorted({g for g, _ in scans})
         if not groups:
-            raise ValueError("Select a population with reviewed axes and a manual junction.")
+            raise ValueError("Select a population with joint brush annotations or reviewed axes and a manual junction.")
         reports = []
         held = jd.validation_split(groups)
         if held is None:
@@ -308,15 +311,21 @@ def train_and_activate(library, selected, *, cancelled, progress):
     progress("Activated joint SegFormer3D; pilot and binary checkpoints unchanged.")
 
 
-def predict_cube(volume, t0, voxel_um, stakes, noise, *, check, progress):
+def _load_model(path):
     t = net._torch()
-    device, name = net._backend()
-    record = t.load(checkpoint(), map_location="cpu", weights_only=True)
-    if (record.get("architecture"), record.get("classes"), record.get("encoder_sha256")) != (ARCH, CLASSES, net.SHA256):
+    record = t.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(record, dict) or (record.get("architecture"), record.get("classes"),
+                                        record.get("encoder_sha256")) != (ARCH, CLASSES, net.SHA256):
         raise ValueError("Incompatible joint SegFormer3D; retrain it.")
     model = model_for(t, {k: record["state"][f"encoder.{i}"] for i, k in enumerate(record["names"])})
     model.load_state_dict(record["state"])
-    model.to(device).eval()
+    return model
+
+
+def predict_cube(volume, t0, voxel_um, stakes, noise, *, check, progress):
+    t = net._torch()
+    device, name = net._backend()
+    model = _load_model(checkpoint()).to(device).eval()
     progress(f"Joint SegFormer3D · classifying the T0 cube · {name}")
     axes = jd.crop_axes(t0, voxel_um, OFFSETS)
     pitch = PITCH_UM/voxel_um

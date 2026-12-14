@@ -7,6 +7,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from . import neural_tracker as net, shared_model, stake_examples, stake_training
+from .model_selection import inference_file
 from .training_events import logged_training, scalars, second_exp, specimen, validation_names
 
 
@@ -17,7 +18,8 @@ MAX_PATCHES_PER_EPOCH = 512
 
 
 def checkpoint(library=None):
-    return (library or shared_model.library_folder()) / "stake-models" / "segformer3d.pt"
+    name = "stake-models/segformer3d.pt"
+    return library/name if library is not None else inference_file(shared_model.library_folder(), name, _load_model)
 
 
 def model_for(torch, encoder):
@@ -165,19 +167,24 @@ def train_and_activate(library, selected, *, cancelled, progress):
     return best["dice"]
 
 
+def _load_model(path):
+    torch = net._torch()
+    record = torch.load(path, map_location="cpu", weights_only=True)
+    if not isinstance(record, dict) or record.get("architecture") != ARCH:
+        raise ValueError("Incompatible SegFormer3D stake checkpoint. Retrain it in Shared models.")
+    model = model_for(torch, {k: record["state"][f"encoder.{i}"]
+                             for i, k in enumerate(record["encoder_keys"])})
+    model.load_state_dict(record["state"])
+    return model
+
+
 def predictor(library=None):
     path = checkpoint(library)
     if not path.is_file():
         raise ValueError("No SegFormer3D stake model. Train it in Shared models first.")
     torch = net._torch()
     device, _ = net._backend()
-    record = torch.load(path, map_location="cpu", weights_only=True)
-    if record.get("architecture") != ARCH:
-        raise ValueError("Incompatible SegFormer3D stake checkpoint. Retrain it in Shared models.")
-    model = model_for(torch, {k: record["state"][f"encoder.{i}"]
-                             for i, k in enumerate(record["encoder_keys"])})
-    model.load_state_dict(record["state"])
-    model.to(device).eval()
+    model = _load_model(path).to(device).eval()
 
     @torch.inference_mode()
     def predict(volume, z, center, radius, valid):
