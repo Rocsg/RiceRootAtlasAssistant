@@ -247,7 +247,7 @@ class WizardStateTests(unittest.TestCase):
                 self.assertEqual(predictor.call_count, int(available))
                 self.assertIn("1 contours" if available else "Geometry only", details["library"])
 
-    def test_slice_ok_replaces_bad_intermediate_contour_without_touching_outer_knots(self):
+    def test_slice_ok_pins_the_contour_between_manual_ellipses(self):
         wizard = Mock()
         wizard.stage = "stake"
         wizard.future = None
@@ -265,12 +265,13 @@ class WizardStateTests(unittest.TestCase):
         }
         wizard.apply_ellipse_correction.side_effect = lambda *a, **kw: (
             PlantWizard.apply_ellipse_correction(wizard, *a, **kw))
-        for z in (2, 6, 6, 9):
+        for z in (2, 6, 6):
             wizard.slider.value.return_value = z
             PlantWizard.accept_stake_slice(wizard)
         self.assertEqual(sorted(wizard.ellipse_corrections), [2, 6])
         self.assertEqual(wizard.apply_ellipse_correction.call_count, 2)
-        self.assertEqual(wizard.mask["nodes"], [[0, 7., 10.], [2, 10., 10.], [6, 14., 10.], [8, 20., 10.]])
+        wizard.apply_ellipse_correction(9, [19., 10.], [3., 3.], [[1., 0.], [0., 1.]])
+        self.assertEqual(wizard.mask["nodes"], [[0, 10., 10.], [2, 10., 10.], [6, 10., 10.], [9, 19., 10.]])
         wizard.slider.value.return_value = 4
         self.assertIsNone(PlantWizard.current_mask(wizard))
         wizard.margin.value.return_value = 10.

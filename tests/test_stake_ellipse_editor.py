@@ -138,7 +138,7 @@ class EllipseEditorTests(unittest.TestCase):
         np.testing.assert_allclose(geometry_at(result, 15)[0], [35, 10])
         np.testing.assert_allclose(geometry_at(result, 25)[0], [45, 15])
 
-    def test_editing_cyan_extends_proposal_from_orange_boundary(self):
+    def test_editing_cyan_replaces_auto_across_the_stack(self):
         editor = QWidget()
         editor.stakes = []
         editor.project = Path("test-project")
@@ -177,18 +177,20 @@ class EllipseEditorTests(unittest.TestCase):
 
             with patch.object(QDialog, "exec_", correct_dialog):
                 wizard.correct.click()
-            self.assertEqual(wizard.mask["nodes"][:-1], base["nodes"])
+            self.assertEqual(wizard.mask["nodes"], [[z, 32., 22.] for z in (0, 30, 50)])
             self.assertIn("orange", wizard.position.text())
             center, radii, _ = geometry_at(wizard.mask, 25)
-            np.testing.assert_allclose(center, [28., 22.])
-            np.testing.assert_allclose(radii**2, [20.5, 36.])
+            np.testing.assert_allclose(center, [32., 22.])
+            np.testing.assert_allclose(radii**2, [25., 36.])
             wizard.slider.setValue(35)
             self.assertTrue(wizard.correct.isEnabled())
-            self.assertIn("cyan", wizard.position.text())
-            np.testing.assert_allclose(geometry_at(wizard.current_mask(), 35)[0], [34., 22.])
+            self.assertIn("orange", wizard.position.text())
+            np.testing.assert_allclose(geometry_at(wizard.current_mask(), 35)[0], [32., 22.])
             editor.accept_wizard_stake.assert_not_called()
             wizard.commit()
-            self.assertEqual(editor.accept_wizard_stake.call_args.args[0]["nodes"][-1][0], 30)
+            saved = editor.accept_wizard_stake.call_args.args[0]
+            self.assertEqual(saved["nodes"][-1][0], 50)
+            self.assertEqual(saved["absence_marks"]["present"], [30])
 
     def test_failed_detection_can_start_a_mask_in_editor_and_zoom(self):
         editor = QWidget()
@@ -227,17 +229,15 @@ class EllipseEditorTests(unittest.TestCase):
 
             with patch.object(QDialog, "exec_", return_value=QDialog.Accepted):
                 wizard.correct.click()
-                self.assertFalse(wizard.apply.isEnabled())
-                wizard.commit()
-                editor.accept_wizard_stake.assert_not_called()
+                self.assertTrue(wizard.apply.isEnabled())
                 wizard.slider.setValue(20)
                 self.assertTrue(wizard.correct.isEnabled())
-                self.assertIn("cyan", wizard.position.text())
+                self.assertIn("orange", wizard.position.text())
                 wizard.correct.click()
             self.assertTrue(wizard.apply.isEnabled())
             wizard.slider.setValue(30)
-            self.assertIn("cyan", wizard.position.text())
+            self.assertIn("orange", wizard.position.text())
             editor.accept_wizard_stake.assert_not_called()
             wizard.commit()
             saved = editor.accept_wizard_stake.call_args.args[0]
-            self.assertEqual([n[0] for n in saved["nodes"]], [0, 20])
+            self.assertEqual([n[0] for n in saved["nodes"]], [0, 20, 50])

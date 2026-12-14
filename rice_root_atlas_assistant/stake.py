@@ -88,6 +88,15 @@ def interpolate_corrections(model, corrections):
                 radii=ellipses[0]["radii"], axes=ellipses[0]["axes"])
 
 
+def anchored_mask(model, corrections, depth):
+    if not corrections:
+        return model
+    anchors = dict(corrections)
+    anchors[0] = corrections[min(corrections)]
+    anchors[depth-1] = corrections[max(corrections)]
+    return interpolate_corrections(model or dict(nodes=[], ellipses=[]), anchors)
+
+
 def fit_pair(points, shape):
     p = np.asarray(points, dtype=float)
     if p.shape != (12, 3) or not np.isfinite(p).all():

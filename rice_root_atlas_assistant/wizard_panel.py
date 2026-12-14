@@ -146,7 +146,7 @@ class PlantWizard(QDialog):
         self.slice_ok.hide()
         row.addWidget(self.slice_ok)
         self.stake_absence = QPushButton("No stake")
-        self.stake_absence.setToolTip("Mark absence up to the nearest Slice OK in each direction.")
+        self.stake_absence.setToolTip("Mark absence up to the next edited ellipse, Slice OK or stack end in each direction.")
         self.stake_absence.clicked.connect(self.toggle_stake_absence)
         self.stake_absence.hide()
         row.addWidget(self.stake_absence)
@@ -524,6 +524,11 @@ class PlantWizard(QDialog):
         else:
             self.stake_missing.add(z)
             self.stake_present.discard(z)
+            if z in self.ellipse_corrections:
+                del self.ellipse_corrections[z]
+                self.mask = stake.anchored_mask(self.original_mask, self.ellipse_corrections,
+                                                self.editor.volume.shape[0])
+                self.apply.setEnabled(self.mask is not None)
             action = f"Stake marked absent at Z={z}."
         self.refresh_stake_absence()
         if z in self.stake_missing:
@@ -547,11 +552,7 @@ class PlantWizard(QDialog):
         limit = 2*max(self.editor.volume.shape[1:])
         handles = EllipseHandles(self.editor.volume[z], center, radii,
                                  self.editor.image.contrast_limits, limit, dialog)
-        if self.mask is None or (self.original_mask is None and len(self.mask["nodes"]) < 2):
-            form.addRow(QLabel("Place ellipses on two different slices to define a mask."))
-        elif geometry is not self.mask:
-            form.addRow(QLabel("OK extends the proposed mask to this slice. "
-                               "Check the interpolated contour before saving."))
+        form.addRow(QLabel("One ellipse covers the stack. Additional anchors interpolate between slices."))
         form.addRow(QLabel("Wheel to zoom. Middle drag or Space + left drag to pan.\n"
                            "Drag the orange handles to resize or the blue centre to move the ellipse."))
         form.addRow(handles)
@@ -603,31 +604,16 @@ class PlantWizard(QDialog):
         self.stake_missing.discard(z)
         self.stake_present.add(z)
         self.refresh_stake_absence()
-        previous = self.mask["nodes"] if self.mask else []
-        original = self.original_mask["nodes"] if self.original_mask else []
         self.ellipse_corrections[z] = (center, radii, axes)
-        interior = {k: v for k, v in self.ellipse_corrections.items()
-                    if original and original[0][0] <= k <= original[-1][0]}
-        self.mask = (stake.interpolate_corrections(self.original_mask, interior)
-                     if original else dict(nodes=[], ellipses=[]))
-        for k, correction in self.ellipse_corrections.items():
-            if k not in interior:
-                self.mask = stake.correct_node(self.mask, k, *correction)
+        self.mask = stake.anchored_mask(self.original_mask, self.ellipse_corrections, self.editor.volume.shape[0])
         anchors = sorted(self.ellipse_corrections)
         action = "Slice marked OK" if accepted else "Ellipse corrected"
         self.log_event(f"{action} at Z={z}; correction anchors: {anchors}.")
-        if len(self.mask["nodes"]) < 2:
-            self.status.setText(f"Ellipse placed at Z={z}. Edit an ellipse on another slice to define the mask.")
-            self.render()
-            return
         self.apply.setEnabled(True)
-        if previous and not previous[0][0] <= z <= previous[-1][0]:
-            edge = previous[0][0] if z < previous[0][0] else previous[-1][0]
-            detail = f"Proposed mask extended by interpolation over Z={min(z, edge)}–{max(z, edge)}. "
-        elif len(interior) > 1:
-            detail = f"Slices between anchors Z={min(interior)}–{max(interior)} are interpolated. "
+        if len(anchors) > 1:
+            detail = f"Interpolating between your anchors from Z={anchors[0]} to Z={anchors[-1]}. "
         else:
-            detail = ""
+            detail = "One ellipse across the stack except where marked absent. "
         self.status.setText(f"{action} at Z={z}. {detail}Confirm the stake mask to save.")
         self.render()
 
@@ -892,6 +878,8 @@ class PlantWizard(QDialog):
         self.info = {}
         self.candidates = []
         self.ellipse_corrections.clear()
+        self.stake_present.clear()
+        self.refresh_stake_absence()
         self.stake_stage_controls()
         self.margin.setValue(self.voxel_um)
         self.stage = "stake"
