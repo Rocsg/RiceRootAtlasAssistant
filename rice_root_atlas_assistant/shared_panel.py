@@ -14,10 +14,11 @@ from . import shared_model as lib
 from .population import POPULATION
 from .training_events import TrainingDetail, VALIDATION_PREFIX
 from .training_map import TrainingMap
+from .training_storage import TrainingStorage
 from .wizard_layout import maximizable
 
 
-from . import admin
+from . import admin, model_backup
 
 ROOT_TUNE_TAIL = True
 
@@ -33,9 +34,12 @@ class SharedPanel(QDialog):
         area = (parent or self).screen().availableGeometry()
         self.resize(min(1100, round(area.width()*.92)), min(850, round(area.height()*.90)))
         self.library = lib.library_folder()
-        self.library.mkdir(parents=True, exist_ok=True)
+        if not self.library.is_symlink():
+            self.library.mkdir(parents=True, exist_ok=True)
         self.worker = None
         layout = QVBoxLayout(self)
+        self.storage = TrainingStorage(self.library, self)
+        layout.addWidget(self.storage)
         splitter = QSplitter(Qt.Vertical)
         splitter.setChildrenCollapsible(False)
         layout.addWidget(splitter, 1)
@@ -96,6 +100,7 @@ class SharedPanel(QDialog):
         controls_layout.addWidget(self.shoot_training)
         controls_layout.addWidget(self.surface_training)
         if not admin.is_admin():
+            self.add.setEnabled(False)
             for button in (self.start, self.joint_training, self.root_axes_training,
                            self.stake_training, self.junction_training, self.junction_tissue_training,
                            self.shoot_training, self.brush_training, self.surface_training, self.grain_training):
@@ -129,6 +134,11 @@ class SharedPanel(QDialog):
         self.info.setTextFormat(Qt.PlainText)
         self.info.setWordWrap(True)
         layout.addWidget(self.info)
+        self.backup = QPushButton("Back up active models to SUNRICE_00")
+        self.backup.setToolTip("Replace latest.zip after verification. No training examples or older versions.")
+        self.backup.setEnabled(admin.is_admin())
+        self.backup.clicked.connect(self.backup_models)
+        layout.addWidget(self.backup)
         folder = QPushButton("Open model library folder")
         folder.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.library))))
         layout.addWidget(folder)
@@ -137,7 +147,7 @@ class SharedPanel(QDialog):
         layout.addWidget(close)
         self.reload_versions()
         selected = set(self.history[0]["contributions"]) if self.history else set(lib.catalogue(self.library))
-        if current:
+        if current and admin.is_admin():
             selected.add(lib.register(current, self.library))
         self.reload_populations(selected)
 
@@ -148,13 +158,16 @@ class SharedPanel(QDialog):
             offline = "" if (path/POPULATION).is_file() else " · source not found"
             item = QListWidgetItem(f"{record['name']} — {path}{offline}", self.pops)
             item.setData(Qt.UserRole, key)
-            item.setCheckState(Qt.Checked if key in selected else Qt.Unchecked)
+            item.setCheckState(Qt.Checked if not offline and key in selected else Qt.Unchecked)
+            if offline:
+                item.setFlags(item.flags() & ~Qt.ItemIsEnabled)
 
     def selected(self):
         return {self.pops.item(i).data(Qt.UserRole) for i in range(self.pops.count())
                 if self.pops.item(i).checkState() == Qt.Checked}
 
     def pick(self):
+        admin.require_admin()
         path, _ = QFileDialog.getOpenFileName(self, "Choose a population", "", POPULATION)
         if path:
             try:
@@ -193,8 +206,37 @@ class SharedPanel(QDialog):
             lines.append(f"{known[key]['name']} · {sum(r['roots'] for r in records)} checked paths: {text}")
         self.info.setText("\n".join(lines))
 
+    def backup_models(self):
+        admin.require_admin()
+        if self.worker is not None:
+            return
+        self.log.clear()
+        self.log.show()
+        self.elapsed.hide()
+        self.validation_info.hide()
+        self.training_kind = "backup"
+        self.started = monotonic()
+        self.worker = create_worker(model_backup.save, self.library, self.progress.emit, _ignore_errors=True)
+        self.set_actions_enabled(False)
+        self.worker.returned.connect(self.log.appendPlainText)
+        self.worker.errored.connect(self.failed)
+        self.worker.finished.connect(self.finished)
+        self.worker.start()
+
+    def set_actions_enabled(self, enabled):
+        for w in (self.pops, self.add, self.start, self.stake_training, self.brush_training,
+                  self.junction_training, self.shoot_training, self.surface_training, self.grain_training,
+                  self.root_axes_training, self.junction_tissue_training, self.joint_training, self.backup):
+            w.setEnabled(enabled)
+
     def train(self, *, kind="root"):
         admin.require_admin()
+        if self.worker is not None:
+            return
+        if not self.library.is_dir():
+            QMessageBox.warning(self, "Shared models", "Model storage is offline. Reconnect it before training.")
+            return
+        self.storage.refresh()
         selected = sorted(self.selected())
         if not selected:
             QMessageBox.information(self, "Shared model", "Select at least one population.")
@@ -240,10 +282,7 @@ class SharedPanel(QDialog):
             fn, options = lib.train_candidate, {"tune_tail": ROOT_TUNE_TAIL}
         self.worker = create_worker(fn, self.library, selected, cancelled=self.stop,
                                     progress=self.report, _ignore_errors=True, **options)
-        for w in (self.pops, self.add, self.start, self.stake_training, self.brush_training,
-                  self.junction_training, self.shoot_training, self.surface_training, self.grain_training,
-                  self.root_axes_training, self.junction_tissue_training, self.joint_training):
-            w.setEnabled(False)
+        self.set_actions_enabled(False)
         self.cancel.show()
         self.info.setText("Extracting data and training. The active model remains unchanged.")
         self.worker.errored.connect(self.failed)
@@ -300,21 +339,23 @@ class SharedPanel(QDialog):
 
     def failed(self, exc):
         self.report(str(exc))
-        QMessageBox.warning(self, "Training", str(exc))
+        QMessageBox.warning(self, "Model backup" if self.training_kind == "backup" else "Training", str(exc))
 
     def finished(self):
         self.timer.stop()
-        self.update_elapsed()
+        self.storage.refresh()
         self.worker = None
+        self.set_actions_enabled(True)
+        if self.training_kind == "backup":
+            return
+        self.update_elapsed()
         self.cancel.hide()
-        for w in (self.pops, self.add, self.start, self.stake_training, self.brush_training,
-                  self.junction_training, self.shoot_training, self.surface_training, self.grain_training,
-                  self.root_axes_training, self.junction_tissue_training, self.joint_training):
-            w.setEnabled(True)
         self.reload_versions()
 
     def reject(self):
-        if self.worker:
+        if self.worker and self.training_kind == "backup":
+            self.log.appendPlainText("Please wait for the backup to finish.")
+        elif self.worker:
             self.stop.set()
         else:
             super().reject()

@@ -1,19 +1,17 @@
 """Application-owned centreline library. Projects never own or update these weights."""
 from datetime import datetime
-from hashlib import sha256
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import sys
-from tempfile import NamedTemporaryFile
 from time import monotonic
 from uuid import UUID, uuid4
 
 import numpy as np
-import tifffile
 
 from . import neural_tracker as net
-from . import tail_ranker
+from . import tail_ranker, training_cache
 from .population import POPULATION, read_population, source_allowed
 from .project import _write_json, read_project
 from .tiff_properties import DEFAULT_SETTINGS_UM, prepare_calibration, voxel_size_um
@@ -21,10 +19,15 @@ from .training_log import TrainingLog
 from .training_events import draw_three, logged_training, scalars, second_exp, specimen, validation_names
 
 
+SHARED_LIBRARY = Path(__file__).resolve().parent.parent / ".rraa-library"
+
+
 def library_folder():
     override = os.getenv("RICE_ATLAS_LIBRARY")
     if override:
         return Path(override).expanduser().resolve()
+    if SHARED_LIBRARY.is_symlink() or SHARED_LIBRARY.is_dir():
+        return SHARED_LIBRARY
     return Path(os.getenv("XDG_DATA_HOME") or Path.home()/".local/share") / "RiceRootAtlasAssistant/bibliotheque"
 
 
@@ -39,6 +42,8 @@ def _key(value):
 
 
 def register(folder, library, *, known_only=False):
+    if known_only and not os.access(library, os.W_OK) and library.exists():
+        return
     folder = Path(folder).resolve()
     pop = read_population(folder)
     key = pop.get("population_id")
@@ -54,6 +59,8 @@ def register(folder, library, *, known_only=False):
     if not dest.exists() or _read(dest) != record:
         dest.parent.mkdir(parents=True, exist_ok=True)
         _write_json(dest, record)
+        if library == SHARED_LIBRARY:
+            dest.chmod(0o640)
     return key
 
 
@@ -114,51 +121,47 @@ def _extract(library, folder, key, encoder, check, report, *, tune_tail=False):
             stat = source.stat()
             patch_format = ([tail_ranker.PATCH_CACHE_SCHEMA, net.TUNED_ARCH, net.PATCH64_SHAPE,
                              net.PATCH64_VOXEL_UM] if tune_tail else [2, net.ARCH])
-            signature = [*patch_format, net.SHA256, key, rel, state["source"], state["shape"],
-                         stat.st_size, stat.st_mtime_ns,
-                         [{k: r.get(k) for k in ("path", "seed", "tiller_zyx", "voxel_um",
-                                                "raw_path", "center_corrections", "_shared_root_key")} for r in roots]]
-            if len(roots) > 12:
-                # Older caches listed all eligible roots in the signature but extracted only 12.
-                signature.append("all-roots")
-            digest = sha256(json.dumps(signature, sort_keys=True, allow_nan=False).encode()).hexdigest()
-            dest = library/"exemples"/(digest+".npz")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            if not dest.exists():
-                report(f"{label} : ouverture du TIFF.")
-                try:
-                    volume = tifffile.memmap(source, mode="r")
-                except ValueError:
-                    volume = tifffile.imread(source, out="memmap")
-                if list(volume.shape) != state["shape"]:
-                    raise ValueError(f"Dimensions incompatibles : {source}")
-                report(f"{label} : extraction sur {len(roots)} trajet(s) validé(s).")
-                if tune_tail:
-                    report(f"{label} : extraction selon la longueur (cible : 1 station / 40 voxels, maximum 128 par trajet), puis augmentations.")
-                else:
-                    delta, weights, weak, strong = net.ranking_examples(volume, roots, encoder, check=check, stations=4)
-                    report(f"{label} : augmentation (rotations et intensités).")
-                    aug, aw, w, s = net.ranking_examples(volume, roots, encoder, check=check, stations=4, augment=True)
-                    arrays = dict(delta=np.concatenate((delta, aug)), original=len(delta),
-                                  weights=np.concatenate((weights, aw)), weak=weak+w, strong=strong+s)
-                with NamedTemporaryFile(dir=dest.parent, delete=False) as stream:
-                    temp = Path(stream.name)
-                    try:
-                        if tune_tail:
-                            tail_ranker.write_patch_cache(stream, volume, roots, check)
-                        else:
-                            np.savez_compressed(stream, **arrays)
-                        stream.flush()
-                        temp.replace(dest)
-                    finally:
-                        temp.unlink(missing_ok=True)
+            source_id = training_cache.fingerprint([state["source"], state["shape"], stat.st_size,
+                                                    stat.st_mtime_ns, voxel])
+            with ExitStack() as stack:
+                volume = None
+                for root in roots:
+                    check()
+                    annotation = {k: root.get(k) for k in ("path", "seed", "tiller_zyx", "raw_path",
+                                                           "center_corrections", "_shared_root_key")}
+                    annotation["raw_path"] = root.get("raw_path", root["path"])
+                    record = dict(plant=plant["id"], acquisition=rel, population=key, roots=1,
+                                  organ=root["_shared_root_key"], annotation=training_cache.fingerprint(annotation),
+                                  source_id=source_id, extractor=[1, *patch_format, net.SHA256])
+                    if tune_tail:
+                        record["patch_schema"] = tail_ranker.PATCH_CACHE_SCHEMA
+                    record["cache"] = training_cache.fingerprint(record)
+                    dest = training_cache.archive_path(folder, record)
+                    training_cache.prepare_directory(folder, dest.parent, shared=library == SHARED_LIBRARY)
+                    if dest.is_symlink():
+                        raise ValueError(f"Unexpected link in training cache: {dest}")
+                    if not dest.is_file():
+                        if volume is None:
+                            report(f"{label} : extraction + augmentation.")
+                            volume = stack.enter_context(training_cache.volume_for_training(source, dest.parent))
+                            if list(volume.shape) != state["shape"]:
+                                raise ValueError(f"Dimensions incompatibles : {source}")
+                        with training_cache.publish(dest) as stream:
+                            if tune_tail:
+                                tail_ranker.write_patch_cache(stream, volume, [root], check, record=record)
+                            else:
+                                delta, weights, weak, strong = net.ranking_examples(
+                                    volume, [root], encoder, check=check, stations=4)
+                                aug, aw, w, s = net.ranking_examples(
+                                    volume, [root], encoder, check=check, stations=4, augment=True)
+                                np.savez_compressed(stream, delta=np.concatenate((delta, aug)), original=len(delta),
+                                                    weights=np.concatenate((weights, aw)), weak=weak+w, strong=strong+s,
+                                                    metadata=training_cache.provenance(record, len(delta)+len(aug)))
+                            check()
+                    records.append(record)
+                if volume is None:
+                    report(f"{label} : exemples déjà en cache.")
                 del volume
-            else:
-                report(f"{label} : exemples déjà en cache.")
-            record = dict(plant=plant["id"], acquisition=rel, cache=digest, roots=len(roots))
-            if tune_tail:
-                record["patch_schema"] = tail_ranker.PATCH_CACHE_SCHEMA
-            records.append(record)
     return records
 
 
@@ -246,7 +249,6 @@ def _train_candidate(library, selected, *, budget, cancelled, report, on_epoch, 
     old = net.load(active) if active else None
     encoder, head = net.initial_ranker(old)
     head.zero_()  # Refit on this selection, not on the previous population mix.
-    history = versions(library)
     known = catalogue(library)
     contributions, tests = {}, {}
     pools = {}
@@ -259,23 +261,13 @@ def _train_candidate(library, selected, *, budget, cancelled, report, on_epoch, 
         source = known[key]
         folder = Path(source["folder"])
         report(f"Population {i}/{len(keys)} : {folder.name}.")
-        if (folder/POPULATION).is_file():
-            records = _extract(library, folder, key, encoder, check, report, tune_tail=tune_tail)
-        else:
-            report("Source hors ligne : réutilisation de la contribution enregistrée, sans relire les annotations.")
-            records = next((v["contributions"][key] for v in history if key in v["contributions"]
-                            and v.get("architecture", net.ARCH) == architecture
-                            and (not tune_tail or all(r.get("patch_schema") == tail_ranker.PATCH_CACHE_SCHEMA
-                                                      for r in v["contributions"][key]))), None)
-            if records is None:
-                raise ValueError(f"{folder} : relocaliser la population pour le premier entraînement de cette variante.")
+        if not (folder/POPULATION).is_file():
+            raise ValueError(f"Population offline: {folder}. Reconnect or deselect it before training.")
+        records = _extract(library, folder, key, encoder, check, report, tune_tail=tune_tail)
         batches = []
         for rec in records:
             check()
-            digest = rec["cache"]
-            if len(digest) != 64 or not all(c in "0123456789abcdef" for c in digest):
-                raise ValueError("Empreinte de contribution invalide.")
-            path = library/"exemples"/(digest+".npz")
+            path = training_cache.archive_path(folder, rec)
             if tune_tail:
                 batches.append((rec["plant"], path))
                 continue
@@ -332,7 +324,13 @@ def _train_candidate(library, selected, *, budget, cancelled, report, on_epoch, 
         if checkpoint is not None:
             record["checkpoint"] = checkpoint
         net.save(model, dest/"centre.pt")
+        if library == SHARED_LIBRARY:
+            dest.parent.chmod(0o2750)
+            dest.chmod(0o2750)
+            (dest/"centre.pt").chmod(0o640)
         _write_json(dest/"version.json", record)
+        if library == SHARED_LIBRARY:
+            (dest/"version.json").chmod(0o640)
         log.write("checkpoint_saved", version_id=key, checkpoint=checkpoint, status=status,
                   activated=activate, location=str(dest.relative_to(library)))
         if activate:
@@ -399,10 +397,10 @@ def root_training_status(library, population, project, roots):
     if key not in version["contributions"]:
         return [False]*len(roots)
     relative = Path(project).resolve().relative_to(Path(population).resolve()).as_posix()
-    record = next((r for r in version["contributions"][key] if r["acquisition"] == relative), None)
-    if record is None:
+    records = [r for r in version["contributions"][key] if r["acquisition"] == relative]
+    if not records:
         return [False]*len(roots)
-    if "trained_roots" not in record or record.get("root_keys_version") != 1:
+    if any("trained_roots" not in r or r.get("root_keys_version") != 1 for r in records):
         return [None]*len(roots)
-    used = set(record["trained_roots"])
+    used = {root for r in records for root in r["trained_roots"]}
     return [key in used for key in root_keys(roots)]

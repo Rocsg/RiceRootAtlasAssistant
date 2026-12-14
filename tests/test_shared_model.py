@@ -38,7 +38,7 @@ class SharedModelTests(unittest.TestCase):
                      patch.object(lib.net, "_TAIL", ("block",)), \
                      patch.object(lib.net, "_MLP", {"head": (1,)}), \
                      patch.object(ranker, "_read_stations",
-                                  side_effect=lambda stations, check: ((s,cubes) for s in stations)), \
+                                  side_effect=lambda stations, check, cache: ((s,cubes) for s in stations)), \
                      patch.object(ranker, "_scores", side_effect=scores):
                     with self.assertRaises(TimeoutError):
                         ranker.fit({"block": torch.zeros(())}, None, {"pop": [train]},
@@ -64,10 +64,11 @@ class SharedModelTests(unittest.TestCase):
                     (folder/lib.POPULATION).touch()
                     key = "a"*32
                     cache = "b"*64
-                    record = dict(plant="plant", acquisition="project", cache=cache, roots=1)
+                    record = dict(plant="plant", acquisition="project", cache=cache, roots=1, organ="root:1")
                     if not tune_tail:
-                        (library/"exemples").mkdir(parents=True)
-                        np.savez(library/"exemples"/(cache+".npz"), original=1,
+                        archive = lib.training_cache.archive_path(folder, record)
+                        archive.parent.mkdir(parents=True)
+                        np.savez(archive, original=1,
                                  delta=np.ones((1,1), dtype=np.float32), weights=np.ones(1),
                                  weak=1, strong=0)
                     previous = library/"versions"/("c"*32)
@@ -146,7 +147,7 @@ class SharedModelTests(unittest.TestCase):
             folder.mkdir()
             (folder/lib.POPULATION).touch()
             key, cache = "a"*32, "b"*64
-            record = dict(plant="plant", acquisition="project", cache=cache, roots=1)
+            record = dict(plant="plant", acquisition="project", cache=cache, roots=1, organ="root:1")
             def fit_tail(encoder, old, pools, tests, check, report, *, on_checkpoint, on_epoch):
                 model = dict(architecture=lib.net.TUNED_ARCH, source_sha256=lib.net.SHA256,
                              attribution=lib.net.NOTICE, encoder=encoder, weak=1, strong=0,
@@ -176,10 +177,11 @@ class SharedModelTests(unittest.TestCase):
                     folder.mkdir()
                     (folder/lib.POPULATION).touch()
                     key, cache = "a"*32, "b"*64
-                    record = dict(plant="plant", acquisition="project", cache=cache, roots=1)
+                    record = dict(plant="plant", acquisition="project", cache=cache, roots=1, organ="root:1")
                     if not tune_tail:
-                        (library/"exemples").mkdir(parents=True)
-                        np.savez(library/"exemples"/(cache+".npz"), original=1,
+                        archive = lib.training_cache.archive_path(folder, record)
+                        archive.parent.mkdir(parents=True)
+                        np.savez(archive, original=1,
                                  delta=np.ones((1,lib.net._DIM), dtype=np.float32), weights=np.ones(1),
                                  weak=1, strong=0)
                     row = np.array([1,0,0,0,1,2,3,4,-1])
@@ -194,7 +196,7 @@ class SharedModelTests(unittest.TestCase):
                                 stop.set()
                             else:
                                 now[0] = 100
-                    def read(stations, check):
+                    def read(stations, check, cache):
                         for station in stations:
                             check()
                             yield station, cubes
@@ -259,11 +261,12 @@ class SharedModelTests(unittest.TestCase):
             folder.mkdir()
             (folder/lib.POPULATION).touch()
             key, cache = "a"*32, "b"*64
-            (library/"exemples").mkdir(parents=True)
-            np.savez(library/"exemples"/(cache+".npz"), original=1,
+            record = dict(plant="plant", acquisition="project", cache=cache, roots=1, organ="root:1")
+            archive = lib.training_cache.archive_path(folder, record)
+            archive.parent.mkdir(parents=True)
+            np.savez(archive, original=1,
                      delta=np.ones((1,lib.net._DIM), dtype=np.float32), weights=np.ones(1),
                      weak=1, strong=0)
-            record = dict(plant="plant", acquisition="project", cache=cache, roots=1)
             with patch.object(lib, "catalogue", return_value={key: {"folder": str(folder)}}), \
                  patch.object(lib, "_extract", return_value=[record]):
                 result = lib.train_candidate(library, [key])
@@ -325,7 +328,7 @@ class SharedModelTests(unittest.TestCase):
                      patch.object(lib.net, "_TAIL", ("block",)), \
                      patch.object(lib.net, "_MLP", {"head": (1,)}), \
                      patch.object(ranker, "_read_stations",
-                                  side_effect=lambda stations, check: ((s,cubes) for s in stations)), \
+                                  side_effect=lambda stations, check, cache: ((s,cubes) for s in stations)), \
                      patch.object(ranker, "_scores", side_effect=scores):
                     model, results, _, checkpoint = ranker.fit(
                         {"block": torch.zeros(())}, None,
@@ -370,10 +373,26 @@ class SharedModelTests(unittest.TestCase):
             with patch.object(lib, "read_project", return_value=state), \
                  patch.object(lib.tail_ranker, "write_patch_cache") as extract:
                 records = lib._extract(library, folder, key, None, lambda: None, lambda _: None, tune_tail=True)
-            extract.assert_called_once()
-            self.assertEqual(records[0]["roots"], 13)
-            self.assertEqual([root["path"] for root in extract.call_args.args[2]],
+            self.assertEqual(extract.call_count, 13)
+            self.assertEqual(len(records), 13)
+            self.assertEqual([call.args[2][0]["path"] for call in extract.call_args_list],
                              [root["path"] for root in roots])
+            self.assertFalse((library/"exemples").exists())
+            state["racines"] = roots[1:]
+            with patch.object(lib, "read_project", return_value=state), \
+                 patch.object(lib.tail_ranker, "write_patch_cache") as regenerate:
+                def run():
+                    return lib._extract(library, folder, key, None, lambda: None, lambda _: None, tune_tail=True)
+                self.assertEqual(run(), records[1:])
+                regenerate.assert_not_called()
+                state["racines"][0]["path"][3][1] += 1
+                corrected = run()
+                regenerate.assert_called_once()
+                self.assertEqual(corrected[1:], records[2:])
+                self.assertNotEqual(corrected[0]["cache"], records[1]["cache"])
+                state["racines"] = []
+                self.assertEqual(run(), [])
+                self.assertTrue(lib.training_cache.archive_path(folder, records[0]).is_file())
 
     def test_segment_validation_spans_each_root_without_adjacent_stations_or_variants(self):
         from rice_root_atlas_assistant.tail_ranker import station_sets
@@ -484,7 +503,7 @@ class SharedModelTests(unittest.TestCase):
             self.assertEqual([event["event"] for event in events], ["start", "finish"])
             self.assertEqual(events[-1]["status"], "budget")
 
-    def test_train_automatically_use_latest_relocate_and_refit_offline(self):
+    def test_train_automatically_use_latest_relocate_and_reject_offline(self):
         ready, reason = lib.net.availability()
         if not ready:
             self.skipTest(reason)
@@ -538,8 +557,8 @@ class SharedModelTests(unittest.TestCase):
                                                       read_project(one_project)["racines"]), [None, None])
             self.assertIn(key, first["scores"])
             for rec in first["contributions"][key]:
-                self.assertEqual(rec["roots"], 2)
-                with np.load(library/"exemples"/(rec["cache"]+".npz")) as batch:
+                self.assertEqual(rec["roots"], 1)
+                with np.load(lib.training_cache.archive_path(folder, rec)) as batch:
                     self.assertGreater(len(batch["delta"]), int(batch["original"]))
             panel.close()
             messages = []
@@ -554,8 +573,9 @@ class SharedModelTests(unittest.TestCase):
             self.assertIsNone(tuned["scores"][key]["active"])
             self.assertTrue(any("pas de comparaison directe" in line for line in messages))
             for record in tuned["contributions"][key]:
-                with np.load(library/"exemples"/(record["cache"]+".npz")) as batch:
+                with np.load(lib.training_cache.archive_path(folder, record)) as batch:
                     self.assertEqual(batch["p0"].shape, (3,33,64,64))
+                    self.assertEqual(json.loads(str(batch["metadata"]))["organ"], record["organ"])
             model = lib.net.load(lib.active_path(library))
             self.assertEqual(model["architecture"], lib.net.TUNED_ARCH)
             for entry in read_population(folder)["plants"]:
@@ -592,9 +612,12 @@ class SharedModelTests(unittest.TestCase):
             moved = folder.rename(folder.with_name("moved"))
             self.assertEqual(lib.register(moved, library, known_only=True), key)
             self.assertEqual(lib.catalogue(library)[key]["folder"], str(moved))
-            moved.rename(moved.with_name("offline"))
             with patch.object(lib.net, "ranking_examples", side_effect=AssertionError):
                 second = lib.train_candidate(library, [key])
             self.assertEqual(first["contributions"], second["contributions"])
             self.assertIsNone(second["scores"][key]["active"])
+            self.assertEqual(lib.active_path(library).parent.name, second["id"])
+            moved.rename(moved.with_name("offline"))
+            with self.assertRaisesRegex(ValueError, "offline"):
+                lib.train_candidate(library, [key])
             self.assertEqual(lib.active_path(library).parent.name, second["id"])

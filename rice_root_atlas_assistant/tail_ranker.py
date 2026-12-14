@@ -1,10 +1,13 @@
 """Pairwise centre scoring with the last transformer block and an MLP."""
 from math import isfinite
+from collections import OrderedDict
+from contextlib import ExitStack
 import numpy as np
 from scipy.ndimage import gaussian_filter
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from . import neural_tracker as net
+from .training_cache import provenance
 
 PATCH_CACHE_SCHEMA = 8
 MANUAL_WEIGHT = 6.
@@ -22,7 +25,7 @@ def station_limit(root):
     return min(128, max(4, int(np.ceil(arc[-1]/40))))
 
 
-def write_patch_cache(stream, volume, roots, check):
+def write_patch_cache(stream, volume, roots, check, *, record=None):
     rows = []
     root_ids = []
     distances = []
@@ -47,6 +50,9 @@ def write_patch_cache(stream, volume, roots, check):
             np.lib.format.write_array(entry, np.asarray(root_ids, dtype="U80"), allow_pickle=False)
         with archive.open("distances.npy", "w") as entry:
             np.lib.format.write_array(entry, np.asarray(distances), allow_pickle=False)
+        if record is not None:
+            with archive.open("metadata.npy", "w") as entry:
+                np.lib.format.write_array(entry, provenance(record, len(rows)), allow_pickle=False)
 
 
 def _image(cubes, spacing, points=None):
@@ -190,18 +196,31 @@ def epoch_sample(stations, rng):
     return subset
 
 
-def _read_stations(stations, check):
+def _read_stations(stations, check, cache=None):
     from itertools import groupby
     from operator import itemgetter
     path_of = itemgetter(1)
     for path, group in groupby(sorted(stations, key=path_of), key=path_of):
-        with np.load(path, allow_pickle=False) as data:
+        with ExitStack() as stack:
+            data = None
             for station in group:
                 check()
-                yield station, data[f"p{station[2]}"].astype(np.float32)
+                key = path, station[2]
+                patch = cache.pop(key, None) if cache is not None else None
+                if patch is None:
+                    if data is None:
+                        data = stack.enter_context(np.load(path, allow_pickle=False))
+                    patch = data[f"p{station[2]}"]
+                if cache is not None:
+                    # Fixed-size 3 x 33 x 64 x 64 float16 patches; < 1 GiB per run.
+                    cache[key] = patch
+                    if len(cache) > 1024:
+                        cache.popitem(last=False)
+                yield station, patch.astype(np.float32)
 
 
 def fit(encoder, old, pools, tests, check, report, *, on_checkpoint=None, on_epoch=None):
+    cache = OrderedDict()
     t = net._torch()
     device = "cpu" if net._cuda_failure else net._backend()[0]
     weights = {k:v.to(device) for k,v in encoder.items()}
@@ -273,7 +292,7 @@ def fit(encoder, old, pools, tests, check, report, *, on_checkpoint=None, on_epo
             subset = epoch_sample(stations, random)
             used[key].update((s[1].stem, s[4]) for s in subset)
             norm = AUTO_PAIRS*len(subset) + MANUAL_WEIGHT*sum(s[3][-1]>=0 for s in subset)
-            for station, cubes in _read_stations(subset, check):
+            for station, cubes in _read_stations(subset, check, cache):
                 delta = evaluate(station, cubes, weights, augment=True)
                 penalties = t.nn.functional.softplus(net.RANKING_MARGIN-delta)
                 loss = (penalties[:AUTO_PAIRS].sum()+MANUAL_WEIGHT*penalties[AUTO_PAIRS:].sum()) / (len(pools)*norm)
@@ -284,7 +303,7 @@ def fit(encoder, old, pools, tests, check, report, *, on_checkpoint=None, on_epo
         val_loss = good = count = 0
         with t.no_grad():
             for stations in monitors.values():
-                for station,cubes in _read_stations(stations,check):
+                for station,cubes in _read_stations(stations,check,cache):
                     delta = evaluate(station,cubes,weights)
                     val_loss += t.nn.functional.softplus(net.RANKING_MARGIN-delta).sum().item()
                     good += (delta>0).sum().item()
@@ -326,7 +345,7 @@ def fit(encoder, old, pools, tests, check, report, *, on_checkpoint=None, on_epo
     with t.no_grad():
         for key, stations in tests.items():
             good = other = count = 0
-            for station, cubes in _read_stations(stations, check):
+            for station, cubes in _read_stations(stations, check, cache):
                 delta = evaluate(station, cubes, weights)
                 good += (delta>0).sum().item()
                 count += delta.numel()

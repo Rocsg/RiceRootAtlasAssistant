@@ -18,6 +18,10 @@ dist/
 /README_CODE_PHENODRONE.md
 /README_SSD_PHENODRONE.md
 /.rraa-admin.json
+/.rraa-library
+/.rraa-library.previous/
+/.rraa-library.switch
+/.rraa-library.incoming/
 /tools/phenodrone*
 /tools/*turbovnc*
 /tools/install-phenodrone-disks.sh

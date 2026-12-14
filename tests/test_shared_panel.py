@@ -12,9 +12,44 @@ from qtpy.QtWidgets import QApplication, QComboBox, QSplitter
 
 from rice_root_atlas_assistant import shared_panel, stake_segformer3d
 from rice_root_atlas_assistant.training_events import TrainingDetail, VALIDATION_PREFIX
+from rice_root_atlas_assistant.training_storage import TrainingStorage, measure
 
 
 class SharedPanelTests(unittest.TestCase):
+    def test_storage_tracks_cache_and_warns_only_below_ten_percent(self):
+        with TemporaryDirectory() as folder:
+            library = Path(folder)
+            (library / "model.pt").write_bytes(b"ab")
+            cache = library / "exemples"
+            cache.mkdir()
+            (cache / "sample.npz").write_bytes(b"abc")
+            stats = measure(library)
+            self.assertEqual(stats[:3], (cache, 3, 5))
+            self.assertGreater(stats[-1], 0)
+            storage = TrainingStorage(library, None)
+            gib = 1024**3
+            storage.display((cache, 6*gib, 7*gib, "/dev/test", "/models", 9*gib, 100*gib))
+            self.assertIn("6.00 GiB", storage.details.text())
+            self.assertIn("7.00 GiB", storage.details.text())
+            self.assertIn("/dev/test (/models)", storage.details.text())
+            self.assertIn("9.0 GiB available of 100.0 GiB", storage.details.text())
+            self.assertIn("Low disk space", storage.bar.text())
+            storage.display((cache, 6*gib, 7*gib, "/dev/test", "/models", 10*gib, 100*gib))
+            self.assertNotIn("Low disk space", storage.bar.text())
+            storage.display("offline")
+            self.assertTrue(storage.bar.isHidden())
+            self.assertIn("offline", storage.details.text())
+
+    def test_library_precedence(self):
+        with TemporaryDirectory() as folder, patch.dict(os.environ, RICE_ATLAS_LIBRARY="", XDG_DATA_HOME=folder):
+            shared = Path(folder) / "shared"
+            with patch.object(shared_panel.lib, "SHARED_LIBRARY", shared):
+                self.assertEqual(shared_panel.lib.library_folder(), Path(folder)/"RiceRootAtlasAssistant/bibliotheque")
+                shared.mkdir()
+                self.assertEqual(shared_panel.lib.library_folder(), shared)
+                os.environ["RICE_ATLAS_LIBRARY"] = folder
+                self.assertEqual(shared_panel.lib.library_folder(), Path(folder).resolve())
+
     def setUp(self):
         role = patch.object(shared_panel.admin, "is_admin", return_value=True)
         role.start()
@@ -27,9 +62,27 @@ class SharedPanelTests(unittest.TestCase):
                 patch.object(shared_panel, "create_worker") as worker:
             panel = shared_panel.SharedPanel(None)
             self.assertFalse(panel.junction_training.isEnabled())
+            self.assertFalse(panel.backup.isEnabled())
+            with self.assertRaises(PermissionError):
+                panel.backup_models()
             with self.assertRaises(PermissionError):
                 panel.train()
             worker.assert_not_called()
+            panel.close()
+
+    def test_backup_does_not_require_population_and_blocks_training(self):
+        with TemporaryDirectory() as folder, \
+                patch.object(shared_panel.lib, "library_folder", return_value=Path(folder)), \
+                patch.object(shared_panel, "create_worker") as create:
+            panel = shared_panel.SharedPanel(None)
+            panel.backup.click()
+            self.assertIs(create.call_args.args[0], shared_panel.model_backup.save)
+            self.assertFalse(panel.start.isEnabled())
+            self.assertFalse(panel.backup.isEnabled())
+            panel.reject()
+            panel.finished()
+            self.assertTrue(panel.start.isEnabled())
+            self.assertTrue(panel.backup.isEnabled())
             panel.close()
 
     @classmethod

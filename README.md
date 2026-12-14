@@ -965,7 +965,7 @@ un diamètre ou un matériau absent des exemples.
    toute la longueur 3D : environ une tous les 40 voxels (cible de 4 à 128,
    selon la longueur disponible), soit 125 positions proposées sur 5 000 voxels,
    avant filtrage et augmentations. Le cache dense est construit une fois depuis
-   les TIFF ; hors ligne, seule la dernière contribution enregistrée est disponible.
+   les TIFF par racine. Les populations hors ligne sont exclues du nouvel entraînement.
    La variante linéaire conserve ses 4 stations ordinaires par racine.
    Dans les deux cas, les corrections sont traitées en plus.
    Certaines stations sont aussi présentées sous une rotation autour de la tangente,
@@ -994,13 +994,36 @@ prochaine relance. Sans modèle partagé, le suivi demande d’en entraîner un 
 l’accueil. Les validations de trajets ne réentraînent pas les poids.
 La bibliothèque est indépendante des populations :
 `${XDG_DATA_HOME:-~/.local/share}/RiceRootAtlasAssistant/bibliotheque/` sous Linux
-(surcharge : `RICE_ATLAS_LIBRARY`). **Ouvrir le dossier de la bibliothèque** permet
+(surcharge : `RICE_ATLAS_LIBRARY`). Dans un clone partagé, un dossier `.rraa-library`
+existant à la racine du dépôt remplace la bibliothèque personnelle, sauf si la
+variable est définie. Ce dossier non versionné peut être un lien vers un NVMe
+partagé. Un lien indisponible ne doit pas rediriger vers une bibliothèque personnelle.
+Le panneau **Train shared models…** distingue la bibliothèque centrale, les éventuels
+anciens exemples et le cache de chaque population inscrite (taille, disque, espace libre).
+La mesure est actualisée
+toutes les 15 secondes, sans lire les données des fichiers ; un avertissement
+apparaît sous 10 % d’espace disponible. **Ouvrir le dossier de la bibliothèque** permet
 de la sauvegarder entière : catalogue, exemples encodés, versions `.pt` et sélection
 des contributions de chaque version. Pas de copie des TIFF.
 Une population inscrite garde son identifiant dans `population.json` : la rouvrir
-actualise son emplacement. Si elle est hors ligne, sa dernière contribution terminée
-reste utilisable. Les versions antérieures sont conservées dans la bibliothèque,
+actualise son emplacement. Les exemples de suivi racinaire sont stockés sous
+`training-cache/<plante>/<acquisition>/root-tracking/<racine>/` dans cette population.
+Les noms incluent des empreintes, sans chemin absolu. Seules les racines enregistrées
+au lancement et leurs empreintes courantes participent à l’extraction. Les anciennes
+archives ne sont ni relues hors ligne ni supprimées automatiquement. Les TIFF compressés
+utilisent un fichier temporaire sur ce même disque. L’affinage garde jusqu’à 1 024
+patchs en RAM pendant la session. En installation collective Linux, le cache ne peut
+pas être créé sur le système de fichiers de `/`. Un disque absent n’empêche pas
+l’inférence avec les poids centraux. Les versions antérieures sont conservées dans la bibliothèque,
 mais le suivi utilise toujours la dernière version terminée.
+
+Dans **Train shared models…**, le bouton administrateur **Back up active models to SUNRICE_00**
+enregistre les modèles actifs et leurs fichiers de configuration dans
+`ProjDirAtlasAssistant/.model-snapshots/latest.zip` sur le disque SUNRICE_00 monté.
+La sélection de populations est sans effet. L’archive contient un manifeste daté avec
+les empreintes SHA-256 ; elle remplace la précédente après vérification. Les exemples,
+les versions inactives et les journaux d’entraînement sont exclus. Cette action manuelle
+ne modifie pas la sauvegarde complète `.model-backup/` et ne synchronise pas Muse.
 
 À l’accueil, **Browse shared data…** inventorie en lecture seule les disques SUNRICE
 déjà montés par le système sous `/srv/rice-atlas` (noms acceptés :
